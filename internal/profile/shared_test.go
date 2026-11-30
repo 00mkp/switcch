@@ -274,3 +274,14 @@ func TestSyncSharedNeverAppendsJSON(t *testing.T) {
 		t.Fatal("the profile's own copy must be kept aside, not lost")
 	}
 }
+
+func writeJSON(t *testing.T, p string, m map[string]any) {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

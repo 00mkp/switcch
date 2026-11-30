@@ -106,6 +106,10 @@ func SyncShared(profileDir, claudeHome string) error {
 		}
 		linked = append(linked, name)
 	}
+	// MCP servers (and per-project MCP on/off settings) live in ~/.claude.json,
+	// beside ~/.claude, mixed with account-specific state, so they are copied
+	// rather than linked. Best-effort: a failure here must not block a launch.
+	_ = SyncMCP(profileDir, filepath.Join(filepath.Dir(claudeHome), ".claude.json"))
 	man, err := json.MarshalIndent(struct {
 		Linked []string `json:"linked"`
 	}{linked}, "", "  ")
