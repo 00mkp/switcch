@@ -202,3 +202,75 @@ func TestMergeHistoryAddsMissingNewline(t *testing.T) {
 		t.Fatalf("history = %q", b)
 	}
 }
+
+func TestSyncSharedSharesSettingsLocal(t *testing.T) {
+	home, prof := t.TempDir(), t.TempDir()
+	_ = os.WriteFile(filepath.Join(home, "settings.local.json"), []byte(`{"enabledMcpjsonServers":["linear"]}`), 0o600)
+	if err := SyncShared(prof, home); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(filepath.Join(prof, "settings.local.json")); err != nil || target != filepath.Join(home, "settings.local.json") {
+		t.Fatalf("settings.local.json must be a link to ~/.claude's: %q %v", target, err)
+	}
+}
+
+func readJSON(t *testing.T, p string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%s is not valid JSON: %v\n%s", p, err, b)
+	}
+	return m
+}
+
+func TestSyncSharedMergesProfileSettingsLocalApprovals(t *testing.T) {
+	// Approvals given inside a switcch chat (before sharing) must survive.
+	home, prof := t.TempDir(), t.TempDir()
+	_ = os.WriteFile(filepath.Join(home, "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(gh:*)"]},"enabledMcpjsonServers":["dotwork"],"other":1}`), 0o600)
+	_ = os.WriteFile(filepath.Join(prof, "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(ls)","Bash(gh:*)"]},"enabledMcpjsonServers":["linear"],"other":2,"onlyHere":true}`), 0o600)
+	if err := SyncShared(prof, home); err != nil {
+		t.Fatal(err)
+	}
+	m := readJSON(t, filepath.Join(home, "settings.local.json"))
+	allow := m["permissions"].(map[string]any)["allow"].([]any)
+	if len(allow) != 2 || allow[0] != "Bash(gh:*)" || allow[1] != "Bash(ls)" {
+		t.Fatalf("allow = %v", allow)
+	}
+	if s := m["enabledMcpjsonServers"].([]any); len(s) != 2 {
+		t.Fatalf("enabledMcpjsonServers = %v", s)
+	}
+	if m["other"] != float64(1) || m["onlyHere"] != true {
+		t.Fatalf("shared values win on conflict; new keys are added: %v", m)
+	}
+	if fi, _ := os.Lstat(filepath.Join(prof, "settings.local.json")); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("profile copy must be replaced by the link")
+	}
+}
+
+func TestSyncSharedNeverAppendsJSON(t *testing.T) {
+	home, prof := t.TempDir(), t.TempDir()
+	_ = os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"b":2}`), 0o600)
+	_ = os.WriteFile(filepath.Join(prof, "settings.json"), []byte(`{"a":1}`), 0o600)
+	if err := SyncShared(prof, home); err != nil {
+		t.Fatal(err)
+	}
+	if m := readJSON(t, filepath.Join(home, "settings.json")); len(m) != 1 || m["b"] != float64(2) {
+		t.Fatalf("shared settings.json must be untouched, got %v", m)
+	}
+	kept := false
+	_ = filepath.Walk(filepath.Join(prof, ".switcch-merged"), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			if b, _ := os.ReadFile(p); string(b) == `{"a":1}` {
+				kept = true
+			}
+		}
+		return nil
+	})
+	if !kept {
+		t.Fatal("the profile's own copy must be kept aside, not lost")
+	}
+}

@@ -18,6 +18,9 @@ var SharedItems = []string{
 	// Shared transcripts (Phase 4): every account's resume picker sees every
 	// chat, which is what makes move/import and failover-resume work.
 	"projects", "history.jsonl",
+	// Local settings: .mcp.json approvals (enabledMcpjsonServers) and personal
+	// permission rules must apply in every account too.
+	"settings.local.json",
 }
 
 // scrubKeys are auth-override env vars removed before launching a session; they
@@ -33,7 +36,7 @@ var scrubKeys = map[string]bool{
 // alwaysShared are created in claudeHome when missing: without them each
 // profile would keep its own transcripts and a cross-account resume would find
 // no conversation.
-var alwaysShared = map[string]bool{"projects": true, "history.jsonl": true}
+var alwaysShared = map[string]bool{"projects": true, "history.jsonl": true, "settings.local.json": true}
 
 // SyncShared symlinks each existing SharedItems entry from claudeHome into
 // profileDir, resolving a symlinked source to its target (so Claude's atomic
@@ -49,9 +52,12 @@ func SyncShared(profileDir, claudeHome string) error {
 		src := filepath.Join(claudeHome, name)
 		fi, err := os.Lstat(src)
 		if err != nil && alwaysShared[name] && os.IsNotExist(err) {
-			if name == "projects" {
+			switch name {
+			case "projects":
 				err = os.MkdirAll(src, 0o700)
-			} else {
+			case "settings.local.json":
+				err = os.WriteFile(src, []byte("{}\n"), 0o600)
+			default:
 				err = os.WriteFile(src, nil, 0o600)
 			}
 			if err == nil {
@@ -110,14 +116,23 @@ func SyncShared(profileDir, claudeHome string) error {
 }
 
 // mergeInto moves src's contents into dst. Directories merge recursively (an
-// entry missing at dst is moved; on a file clash the newer mtime wins). A file
-// src is appended to dst (history.jsonl is line-oriented).
+// entry missing at dst is moved; on a file clash the newer mtime wins).
+// history.jsonl is appended (line-oriented); settings.local.json's permission
+// and MCP-approval lists are unioned; any other file is not merged — the shared
+// copy wins and the caller keeps the profile's copy aside.
 func mergeInto(src, dst string) error {
 	sfi, err := os.Lstat(src)
 	if err != nil {
 		return err
 	}
 	if !sfi.IsDir() {
+		switch filepath.Base(src) {
+		case "history.jsonl":
+		case "settings.local.json":
+			return mergeSettingsLocal(src, dst)
+		default:
+			return nil
+		}
 		b, err := os.ReadFile(src)
 		if err != nil {
 			return err
@@ -171,6 +186,92 @@ func mergeInto(src, dst string) error {
 		}
 	}
 	return nil
+}
+
+// settingsLists are the settings.local.json lists unioned when a profile's own
+// copy is folded into the shared one.
+var settingsLists = [][]string{
+	{"permissions", "allow"}, {"permissions", "deny"}, {"permissions", "ask"},
+	{"permissions", "additionalDirectories"},
+	{"enabledMcpjsonServers"}, {"disabledMcpjsonServers"},
+}
+
+// mergeSettingsLocal folds a profile's settings.local.json into the shared one:
+// the lists above are unioned (shared order first), keys only the profile has
+// are added, and on any other conflict the shared value wins. An unreadable
+// profile copy is left alone (the caller keeps it aside).
+func mergeSettingsLocal(src, dst string) error {
+	var p, d map[string]any
+	if b, err := os.ReadFile(src); err != nil || json.Unmarshal(b, &p) != nil {
+		return nil
+	}
+	b, err := os.ReadFile(dst)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &d); err != nil {
+		return fmt.Errorf("%s is not valid JSON: %w", dst, err)
+	}
+	if d == nil {
+		d = map[string]any{}
+	}
+	for _, path := range settingsLists {
+		pl := listAt(p, path)
+		if len(pl) == 0 {
+			continue
+		}
+		out := listAt(d, path)
+		seen := map[string]bool{}
+		for _, v := range out {
+			seen[fmt.Sprint(v)] = true
+		}
+		for _, v := range pl {
+			if !seen[fmt.Sprint(v)] {
+				out = append(out, v)
+				seen[fmt.Sprint(v)] = true
+			}
+		}
+		setAt(d, path, out)
+	}
+	for k, v := range p {
+		if _, ok := d[k]; !ok {
+			d[k] = v
+		}
+	}
+	out, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(dst, append(out, '\n'), 0o600)
+}
+
+func listAt(m map[string]any, path []string) []any {
+	for i, k := range path {
+		v, ok := m[k]
+		if !ok {
+			return nil
+		}
+		if i == len(path)-1 {
+			l, _ := v.([]any)
+			return l
+		}
+		if m, ok = v.(map[string]any); !ok {
+			return nil
+		}
+	}
+	return nil
+}
+
+func setAt(m map[string]any, path []string, v []any) {
+	for _, k := range path[:len(path)-1] {
+		next, ok := m[k].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			m[k] = next
+		}
+		m = next
+	}
+	m[path[len(path)-1]] = v
 }
 
 // overlaps reports whether a and b resolve to the same path or one contains the other.
