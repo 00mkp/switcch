@@ -56,6 +56,19 @@ switcch list                  # every account's usage, with its live chats under
 
 Anything after `--` goes to `claude` unchanged.
 
+## What every account shares
+
+- **Linked, so a change anywhere shows up everywhere at once:** `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`, `skills/`, `commands/`, `agents/`, `rules/`, `plugins/`, and all chat history and project memory.
+- **Copied on every launch:** MCP servers you add with `claude mcp add` (they live in `~/.claude.json`), each folder's MCP on/off choices, and which folders you have trusted. Add or remove servers with plain `claude`; switcch chats pick the change up the next time they start.
+- **Not shareable:** claude.ai connectors (Gmail, Slack, Notion, …) belong to the Claude account itself. Connect the ones you need on each account at claude.ai or in the Claude app (Settings → Connectors). A connector on another account signs in to its own service account, so for example the work account's Gmail is whichever Google account you connect there.
+- **One login per account:** MCP servers that need a login (`/mcp`) keep it per Claude account, so log in once on each.
+
+`switcch mcp` shows, for the folder you run it in, every MCP server and connector your normal `claude` sees next to what each account sees, and lists what each account is missing:
+
+```sh
+cd ~/code/project && switcch mcp
+```
+
 ## How failover works
 
 - **Before the limit (default).** switcch checks the active account's usage about once a minute (readings are shared between chats, so one can be a few minutes old). Past 90% of its 5-hour or 7-day window, the chat is marked to move: a running turn finishes first, then the chat continues on the fallback account. An idle chat moves when you send your next message, and that message goes to the new account word for word.

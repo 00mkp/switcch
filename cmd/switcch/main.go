@@ -252,6 +252,8 @@ func route(args []string) (command, error) {
 			return command{}, errors.New("usage: switcch fallback <account> <account>... | switcch fallback <account> --clear")
 		}
 		return c, nil
+	case "mcp":
+		return command{kind: "mcp"}, nil
 	case "version":
 		return command{kind: "version"}, nil
 	case "setup":
@@ -292,6 +294,7 @@ Usage:
                               mode (auto|advisory), idleMigrateMinutes,
                               waitForReset (true|false), modelFallback (a,b | ""),
                               eventCommand, notice, modelNotice, resumeMessage
+  switcch mcp                 compare the MCP servers/connectors each account sees here
   switcch version             print the version
   switcch help                show this help
 
@@ -470,6 +473,8 @@ func run(args []string) error {
 			fmt.Printf("%s now falls back to: %s\n", cmd.ref, strings.Join(cmd.refs, ", "))
 		}
 		return nil
+	case "mcp":
+		return runMCP(store.List())
 	case "version":
 		info, _ := debug.ReadBuildInfo()
 		fmt.Println("switcch " + versionString(info, version))

@@ -390,3 +390,60 @@ func TestVersionString(t *testing.T) {
 		t.Fatalf("route version: %+v %v", c, err)
 	}
 }
+
+const sampleMCPList = `Checking MCP server health…
+
+claude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected
+claude.ai Jira: https://mcp.atlassian.com/v1/mcp - ⊘ Disabled for this project (re-enable via /mcp)
+plugin:context7:context7: https://mcp.context7.com/mcp (HTTP) - ! Needs authentication
+linear-dotwork: https://mcp.linear.app/mcp (HTTP) - ⏸ Pending approval (run ` + "`claude`" + ` to approve)
+broken: npx foo - ✗ Failed to connect
+`
+
+func TestParseMCPList(t *testing.T) {
+	got := parseMCPList(sampleMCPList)
+	want := map[string]string{
+		"claude.ai Gmail":          "ok",
+		"claude.ai Jira":           "off here",
+		"plugin:context7:context7": "needs login",
+		"linear-dotwork":           "needs approval",
+		"broken":                   "failed",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestRenderMCPTable(t *testing.T) {
+	out := renderMCPTable([]string{"normal claude", "work"}, []map[string]string{
+		{"claude.ai Gmail": "ok", "dotwork": "needs login"},
+		{"dotwork": "needs login"},
+	}, []string{"", ""})
+	lines := strings.Split(out, "\n")
+	if !strings.Contains(out, "normal") || !strings.Contains(out, "work") {
+		t.Fatalf("header missing:\n%s", out)
+	}
+	var gmail string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "claude.ai Gmail") {
+			gmail = l
+		}
+	}
+	if !strings.Contains(gmail, "ok") || !strings.Contains(gmail, "MISSING") {
+		t.Fatalf("a server one account lacks must be flagged MISSING:\n%s", out)
+	}
+	if !strings.Contains(out, "work lacks 1 that normal claude has: claude.ai Gmail") {
+		t.Fatalf("summary must list what each account lacks compared with normal claude:\n%s", out)
+	}
+	if out2 := renderMCPTable([]string{"normal", "work"}, []map[string]string{{}, {}}, []string{"", "exit 1: not logged in"}); !strings.Contains(out2, "not logged in") {
+		t.Fatalf("a column that couldn't be listed must say why:\n%s", out2)
+	}
+	if c, err := route([]string{"mcp"}); err != nil || c.kind != "mcp" {
+		t.Fatalf("route mcp: %+v %v", c, err)
+	}
+}
