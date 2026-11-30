@@ -285,3 +285,25 @@ func writeJSON(t *testing.T, p string, m map[string]any) {
 		t.Fatal(err)
 	}
 }
+
+func TestSyncSharedSharesPerChatState(t *testing.T) {
+	// A chat moved to another account keeps its task list, team and /rewind
+	// checkpoints; what the profile already had is merged in, not lost.
+	home, prof := t.TempDir(), t.TempDir()
+	for _, d := range []string{"tasks", "teams", "file-history"} {
+		_ = os.MkdirAll(filepath.Join(home, d, "home-sid"), 0o700)
+		_ = os.MkdirAll(filepath.Join(prof, d, "prof-sid"), 0o700)
+		_ = os.WriteFile(filepath.Join(prof, d, "prof-sid", "x"), []byte(d), 0o600)
+	}
+	if err := SyncShared(prof, home); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"tasks", "teams", "file-history"} {
+		if fi, err := os.Lstat(filepath.Join(prof, d)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s must be shared: %v", d, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(home, d, "prof-sid", "x")); err != nil || string(b) != d {
+			t.Fatalf("%s: the profile's own entries must be merged in: %v", d, err)
+		}
+	}
+}

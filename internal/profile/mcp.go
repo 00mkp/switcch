@@ -17,6 +17,21 @@ var projectMCPKeys = []string{
 	"disabledMcpjsonServers", "enabledMcpjsonServers", "enableAllProjectMcpServers",
 }
 
+// preferenceKeys are the user preferences Claude Code keeps at the top level of
+// .claude.json, copied into every account so each behaves the same. Only
+// preferences and dismissed one-time prompts — never identity, subscription,
+// org or cache state, which belong to each account.
+var preferenceKeys = []string{
+	"autoUpdates", "autoUpdatesProtectedForNative", "editorMode", "theme", "verbose",
+	"preferredNotifChannel", "messageIdleNotifThresholdMs", "autoConnectIde",
+	"autoInstallIdeExtension", "diffTool", "claudeInChromeDefaultEnabled",
+	"hasCompletedClaudeInChromeOnboarding", "diffSidebarOpen", "showSpinnerTree",
+	"leftArrowOpensAgents", "optionAsMetaKeyInstalled", "shiftEnterKeyBindingInstalled",
+	"hasCompletedOnboarding", "hasIdeAutoConnectDialogBeenShown",
+	"effortCalloutDismissed", "effortCalloutV2Dismissed", "hasSeenStashHint",
+	"hasSeenTasksHint", "remoteDialogSeen",
+}
+
 // mcpManifest records what SyncMCP put in a profile, so a server or setting
 // later removed from ~/.claude.json is removed from the profile too, while
 // servers added inside the profile itself are left alone.
@@ -34,8 +49,8 @@ type obj = map[string]json.RawMessage
 
 // SyncMCP copies the MCP configuration from mainPath (~/.claude.json, the
 // file plain `claude mcp add` writes) into the profile's own .claude.json:
-// user-scope servers, each project's servers and MCP on/off settings, and
-// folder trust (only ever granted, never revoked).
+// user-scope servers, each project's servers and MCP on/off settings, folder
+// trust (only ever granted, never revoked), and user preferences (preferenceKeys).
 // ~/.claude.json is the source of truth for everything it defines and is only
 // ever read. Nothing else in the profile file (its account identity, history,
 // trust state) is touched. A missing ~/.claude.json, or an unreadable file on
@@ -73,7 +88,7 @@ func SyncMCP(profileDir, mainPath string) error {
 		prof := obj{}
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			if len(userSrv) == 0 && !anyProjectMCP(mainProjects) {
+			if len(userSrv) == 0 && !anyProjectMCP(mainProjects) && !anyPreference(main) {
 				return nil // nothing to sync: don't create a profile file
 			}
 			pb = nil
@@ -85,6 +100,11 @@ func SyncMCP(profileDir, mainPath string) error {
 			}
 		}
 
+		for _, k := range preferenceKeys {
+			if v, ok := main[k]; ok {
+				prof[k] = v
+			}
+		}
 		next := mcpManifest{Projects: map[string]projectSynced{}}
 		ps, synced := mergeServers(objAt(prof, "mcpServers"), userSrv, man.User)
 		setObj(prof, "mcpServers", ps)
@@ -181,6 +201,15 @@ func mergeServers(cur, src obj, prevSynced []string) (obj, []string) {
 	}
 	sort.Strings(names)
 	return cur, names
+}
+
+func anyPreference(main obj) bool {
+	for _, k := range preferenceKeys {
+		if _, ok := main[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func anyProjectMCP(projects map[string]obj) bool {

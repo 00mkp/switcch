@@ -155,3 +155,29 @@ func TestSyncMCPCarriesFolderTrustNeverRevokes(t *testing.T) {
 		t.Fatal("switcch must never un-trust a folder the profile trusted")
 	}
 }
+
+func TestSyncMCPCarriesPreferencesNotAccountState(t *testing.T) {
+	dir := t.TempDir()
+	mainP := filepath.Join(dir, "main.json")
+	prof := filepath.Join(dir, "prof")
+	_ = os.MkdirAll(prof, 0o700)
+	_ = os.WriteFile(mainP, []byte(`{"autoUpdates":false,"claudeInChromeDefaultEnabled":true,"editorMode":"vim","effortCalloutDismissed":true,
+		"hasAvailableSubscription":false,"penguinModeOrgEnabled":false,"oauthAccount":{"emailAddress":"p@x.com"},"cachedFeatureFlags":{"a":1}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(prof, ".claude.json"), []byte(`{"penguinModeOrgEnabled":true,"oauthAccount":{"emailAddress":"w@x.com"}}`), 0o600)
+	if err := SyncMCP(prof, mainP); err != nil {
+		t.Fatal(err)
+	}
+	m := readJSON(t, filepath.Join(prof, ".claude.json"))
+	if m["autoUpdates"] != false || m["claudeInChromeDefaultEnabled"] != true || m["editorMode"] != "vim" || m["effortCalloutDismissed"] != true {
+		t.Fatalf("preferences must be carried: %v", m)
+	}
+	if m["penguinModeOrgEnabled"] != true || m["oauthAccount"].(map[string]any)["emailAddress"] != "w@x.com" {
+		t.Fatalf("account/org state must stay the profile's own: %v", m)
+	}
+	if _, ok := m["hasAvailableSubscription"]; ok {
+		t.Fatal("account-specific keys must not be copied")
+	}
+	if _, ok := m["cachedFeatureFlags"]; ok {
+		t.Fatal("caches must not be copied")
+	}
+}

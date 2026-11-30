@@ -58,8 +58,9 @@ Anything after `--` goes to `claude` unchanged.
 
 ## What every account shares
 
-- **Linked, so a change anywhere shows up everywhere at once:** `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`, `skills/`, `commands/`, `agents/`, `rules/`, `plugins/`, and all chat history and project memory.
-- **Copied on every launch:** MCP servers you add with `claude mcp add` (they live in `~/.claude.json`), each folder's MCP on/off choices, and which folders you have trusted. Add or remove servers with plain `claude`; switcch chats pick the change up the next time they start.
+- **Linked, so a change anywhere shows up everywhere at once:** `settings.json`, `settings.local.json`, `CLAUDE.md`, `keybindings.json`, `skills/`, `commands/`, `agents/`, `rules/`, `plugins/`, all chat history and project memory, and each chat's task list, agent team and `/rewind` checkpoints (so a moved chat keeps them).
+- **Copied on every launch:** MCP servers you add with `claude mcp add` (they live in `~/.claude.json`), each folder's MCP on/off choices, which folders you have trusted, and your Claude Code preferences (e.g. Claude in Chrome on by default, auto-updates, editor mode, dismissed tips). Change these with plain `claude`; switcch chats pick the change up the next time they start.
+- **Kept per account on purpose:** each account's identity and subscription state, its organization's managed settings, and its usage stats.
 - **Not shareable:** claude.ai connectors (Gmail, Slack, Notion, …) belong to the Claude account itself. Connect the ones you need on each account at claude.ai or in the Claude app (Settings → Connectors). A connector on another account signs in to its own service account, so for example the work account's Gmail is whichever Google account you connect there.
 - **One login per account:** MCP servers that need a login (`/mcp`) keep it per Claude account, so log in once on each.
 

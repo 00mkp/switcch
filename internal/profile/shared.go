@@ -21,6 +21,9 @@ var SharedItems = []string{
 	// Local settings: .mcp.json approvals (enabledMcpjsonServers) and personal
 	// permission rules must apply in every account too.
 	"settings.local.json",
+	// Per-chat state keyed by session id, so a chat moved to another account
+	// keeps its task list, agent team and /rewind checkpoints.
+	"tasks", "teams", "file-history", "todos", "plans",
 }
 
 // scrubKeys are auth-override env vars removed before launching a session; they
