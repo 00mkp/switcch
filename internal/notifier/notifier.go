@@ -54,6 +54,9 @@ func Status() (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
+// iconTimeout bounds the icon step on its own, so a stall can only cost the icon.
+var iconTimeout = 90 * time.Second
+
 // IconInstalled reports whether the last Install added the app icon.
 var IconInstalled bool
 
@@ -113,13 +116,17 @@ func Install(version string) error {
 	}
 	// The icon is a nice-to-have: any trouble drawing it leaves the notifier
 	// working, just without an icon.
-	IconInstalled = buildIcon(ctx, tmp, stage, arch) == nil
+	ictx, icancel := context.WithTimeout(ctx, iconTimeout)
+	IconInstalled = buildIcon(ictx, tmp, stage, arch) == nil
+	icancel()
 	if err := os.WriteFile(filepath.Join(stage, "Contents", "Info.plist"), []byte(infoPlist(version, IconInstalled)), 0o644); err != nil {
 		return err
 	}
 	if err := run(ctx, "codesign", "--force", "--sign", "-", "--identifier", bundleID, stage); err != nil {
 		return fmt.Errorf("signing the notifier failed: %w", err)
 	}
+	_, statErr := os.Stat(final)
+	upgrading := statErr == nil
 	_ = os.RemoveAll(final)
 	if err := os.Rename(stage, final); err != nil {
 		return err
@@ -132,7 +139,9 @@ func Install(version string) error {
 	// upgrade (e.g. from a version without an icon) keeps showing the old one
 	// until it restarts. macOS relaunches it at once; only banners on screen
 	// right now are cleared.
-	if IconInstalled {
+	// Only on upgrades: a first install has nothing cached, and macOS is about
+	// to show the permission prompt.
+	if IconInstalled && upgrading {
 		_ = run(ctx, "killall", "NotificationCenter")
 	}
 	// Ask now, so the permission prompt appears at setup, not mid-chat. macOS

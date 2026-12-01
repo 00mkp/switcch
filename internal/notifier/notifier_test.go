@@ -239,8 +239,10 @@ func TestInstallAddsIcon(t *testing.T) {
 	}
 	// Notification Center caches an app's icon from its first banner (v0.1.3
 	// had none): restart it so banners show the new icon.
-	if k := r.named("killall"); len(k) != 2 || strings.Join(k[0].args, " ") != "NotificationCenter" || r.index("killall") < r.index("lsregister") {
-		t.Fatalf("setup must restart Notification Center after re-registering: %+v", k)
+	// Only the upgrade (2nd install) restarts it: a first install must not,
+	// since macOS is about to show the permission prompt.
+	if k := r.named("killall"); len(k) != 1 || strings.Join(k[0].args, " ") != "NotificationCenter" || r.index("killall") < r.index("lsregister") {
+		t.Fatalf("setup must restart Notification Center after re-registering, on upgrades only: %+v", k)
 	}
 	if !IconInstalled {
 		t.Fatal("IconInstalled must report the icon")
@@ -262,5 +264,29 @@ func TestInstallSurvivesIconFailure(t *testing.T) {
 	}
 	if IconInstalled {
 		t.Fatal("IconInstalled must be false")
+	}
+}
+
+func TestInstallSurvivesAHungIcon(t *testing.T) {
+	r := &recorder{}
+	seams(t, r, true)
+	o := iconTimeout
+	t.Cleanup(func() { iconTimeout = o })
+	iconTimeout = 50 * time.Millisecond
+	run = func(ctx context.Context, name string, args ...string) error {
+		if filepath.Base(name) == "make-icon" { // the icon tool hangs
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if filepath.Base(name) == "codesign" && ctx.Err() != nil {
+			return ctx.Err() // a shared, expired deadline would fail signing
+		}
+		return r.run(ctx, name, args...)
+	}
+	if err := Install("v0.1.4"); err != nil {
+		t.Fatalf("a hung icon step must only cost the icon, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(AppPath(), "Contents", "MacOS", "switcch-notify")); err != nil || IconInstalled {
+		t.Fatalf("notifier installed without icon expected: err=%v icon=%v", err, IconInstalled)
 	}
 }
