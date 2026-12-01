@@ -85,9 +85,13 @@ cd ~/code/project && switcch mcp
 
 One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (use these instead), `--trigger`, `--threshold`, `--mode`.
 
+## The account in your status line
+
+If you have a Claude Code status line, `switcch setup` wraps it so switcch chats show their account in front: `work · …`, or `personal (from work) · …` for a chat that moved off its home account. Your status-line script itself is untouched and runs exactly as before; outside switcch chats its output is unchanged. `switcch uninstall-hooks` puts the original setting back. (No status line configured? switcch doesn't add one — set `statusLine` in `~/.claude/settings.json` to `{"type": "command", "command": "switcch statusline"}` to show just the account.)
+
 ## Configuration
 
-`switcch config show` prints the current values; `switcch config set <key> <value>` changes one.
+`switcch config show` prints the current values; `switcch config set <key> <value>` changes one. Running chats pick up changes (and `switcch fallback` changes) within about a minute — no restart needed. Options a chat was started with (`--threshold`, `--pin`, `--fallback`, …) keep winning for that chat.
 
 | Key | Default | Meaning |
 |---|---|---|
