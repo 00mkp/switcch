@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -49,7 +50,28 @@ const (
 	HoldFile = "hold"
 	// HeldFile: hook: the held prompts, one JSON string per line, in order.
 	HeldFile = "held"
+	// InterceptsFile: hook: prompts blocked while armed, in order (JSONL).
+	InterceptsFile = "intercepts"
+	// CapsFile: supervisor: what it understands (one capability per line), so
+	// a newer hook stays compatible with chats on an older switcch.
+	CapsFile      = "caps"
+	CapIntercepts = "intercepts"
 )
+
+// HasCap reports whether the supervisor of dir advertises capability c.
+func HasCap(dir, c string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, CapsFile))
+	return err == nil && slices.Contains(strings.Fields(string(b)), c)
+}
+
+// AppendIntercept adds a prompt blocked while armed (in order).
+func AppendIntercept(dir, sid, prompt string) error {
+	return appendList(dir, InterceptsFile, sid, prompt)
+}
+
+// TakeIntercepts returns the intercepted prompts in order (and their session)
+// and clears them.
+func TakeIntercepts(dir string) ([]string, string) { return takeList(dir, InterceptsFile) }
 
 // AppendHeld adds a held prompt (in order; safe across hook processes).
 func AppendHeld(dir, prompt string) error { return AppendHeldFor(dir, "", prompt) }
@@ -60,12 +82,16 @@ type heldEntry struct {
 }
 
 // AppendHeldFor adds a held prompt from session sid.
-func AppendHeldFor(dir, sid, prompt string) error {
+func AppendHeldFor(dir, sid, prompt string) error { return appendList(dir, HeldFile, sid, prompt) }
+
+// appendList appends one prompt to a JSONL list file (O_APPEND: safe across
+// hook processes, in order).
+func appendList(dir, file, sid, prompt string) error {
 	b, err := json.Marshal(heldEntry{Prompt: prompt, SessionID: sid})
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, HeldFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -80,8 +106,11 @@ func AppendHeldFor(dir, sid, prompt string) error {
 func TakeHeld(dir string) []string { ps, _ := TakeHeldSession(dir); return ps }
 
 // TakeHeldSession is TakeHeld plus the session the prompts were typed in.
-func TakeHeldSession(dir string) (prompts []string, sid string) {
-	p := filepath.Join(dir, HeldFile)
+func TakeHeldSession(dir string) (prompts []string, sid string) { return takeList(dir, HeldFile) }
+
+// takeList atomically takes a JSONL list file's prompts, in order.
+func takeList(dir, file string) (prompts []string, sid string) {
+	p := filepath.Join(dir, file)
 	tmp := p + ".taking"
 	if os.Rename(p, tmp) != nil {
 		return nil, ""
@@ -265,7 +294,12 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 			_ = os.WriteFile(filepath.Join(dir, BusyFile), nil, 0o600)
 			return 0, ""
 		}
-		if err := WriteSignal(dir, Signal{Kind: Intercept, SessionID: s.SessionID, Prompt: s.Prompt}); err != nil {
+		if HasCap(dir, CapIntercepts) {
+			err = AppendIntercept(dir, s.SessionID, s.Prompt) // kept in order with any others
+		} else {
+			err = WriteSignal(dir, Signal{Kind: Intercept, SessionID: s.SessionID, Prompt: s.Prompt}) // older supervisor
+		}
+		if err != nil {
 			// Couldn't hand the prompt over — never eat it; let it through.
 			_ = os.WriteFile(filepath.Join(dir, BusyFile), nil, 0o600)
 			return 0, ""

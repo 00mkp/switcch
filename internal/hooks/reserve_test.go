@@ -49,3 +49,30 @@ func TestHookUseReserve(t *testing.T) {
 		t.Fatal("the command itself is not a held message")
 	}
 }
+
+func TestInterceptsQueueWhenSupervisorSupportsIt(t *testing.T) {
+	dir := t.TempDir()
+	own(t, dir)
+	_ = os.WriteFile(filepath.Join(dir, ArmedFile), []byte("personal"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, CapsFile), []byte(CapIntercepts+"\n"), 0o600)
+	for _, p := range []string{"one", "two"} {
+		if code, _ := submit(t, dir, p); code != 2 {
+			t.Fatalf("armed prompt must be blocked, got %d", code)
+		}
+	}
+	if got, _ := TakeIntercepts(dir); len(got) != 2 || got[0] != "one" || got[1] != "two" {
+		t.Fatalf("both intercepted messages kept, in order: %q", got)
+	}
+}
+
+func TestInterceptsLegacySignalForOldSupervisors(t *testing.T) {
+	// A chat started on an older switcch (no caps file) only reads the single
+	// intercept signal: the hook must keep writing that for it.
+	dir := t.TempDir()
+	own(t, dir)
+	_ = os.WriteFile(filepath.Join(dir, ArmedFile), []byte("personal"), 0o600)
+	submit(t, dir, "hello")
+	if s, err := ReadSignal(dir, Intercept); err != nil || s.Prompt != "hello" {
+		t.Fatalf("legacy intercept signal: %+v %v", s, err)
+	}
+}

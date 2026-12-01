@@ -3,6 +3,8 @@
 package supervise
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -161,5 +163,24 @@ func TestHeldPromptCarriesItsSession(t *testing.T) {
 	}
 	if sid, _, ok := resumeOf(l[1].Args); !ok || sid != "sid-held" {
 		t.Fatalf("resume the held prompt's own session: %q", l[1].Args)
+	}
+}
+
+// Several messages typed while a chat is armed are all carried, in order.
+func TestInterceptsAllDelivered(t *testing.T) {
+	// Both arrive before the supervisor looks (built aside, then moved in).
+	both := func(d string) {
+		tmp := t.TempDir()
+		_ = hooks.AppendIntercept(tmp, "sid-1", "first")
+		_ = hooks.AppendIntercept(tmp, "sid-1", "second")
+		_ = os.Rename(filepath.Join(tmp, hooks.InterceptsFile), filepath.Join(d, hooks.InterceptsFile))
+	}
+	l, _, _, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 91},
+		[]step{{10 * time.Millisecond, busy}, {0, when(armed, both)}, {0, when(launched(2), after(50, func(string) {}))}})
+	if len(l) < 2 {
+		t.Fatalf("no move: %+v", l)
+	}
+	if _, msg, ok := resumeOf(l[1].Args); !ok || !strings.HasSuffix(msg, "first\n\nsecond") {
+		t.Fatalf("both messages, in order: %q", l[1].Args)
 	}
 }

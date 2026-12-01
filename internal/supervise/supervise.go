@@ -239,9 +239,26 @@ func take(dir string, k hooks.Kind) (hooks.Signal, bool) {
 }
 
 func clearMarkers(dir string) {
-	for _, f := range []string{hooks.ArmedFile, hooks.BusyFile, hooks.ChildPIDFile, string(hooks.RateLimited), string(hooks.Stopped), string(hooks.Intercept)} {
+	for _, f := range []string{hooks.ArmedFile, hooks.BusyFile, hooks.ChildPIDFile, string(hooks.RateLimited), string(hooks.Stopped), string(hooks.Intercept), hooks.InterceptsFile} {
 		_ = os.Remove(filepath.Join(dir, f))
 	}
+	// What this supervisor understands, for the (possibly newer) hook.
+	_ = os.WriteFile(filepath.Join(dir, hooks.CapsFile), []byte(hooks.CapIntercepts+"\n"), 0o600)
+}
+
+// takeIntercept takes the messages blocked while the chat was armed: the
+// ordered list (current hooks) and the single signal (older hooks), as one.
+func takeIntercept(dir string) (hooks.Signal, bool) {
+	var ps []string
+	s, ok := take(dir, hooks.Intercept)
+	if ok {
+		ps = append(ps, s.Prompt)
+	}
+	list, sid := hooks.TakeIntercepts(dir)
+	ps = append(ps, list...)
+	s.SessionID = cmp.Or(sid, s.SessionID)
+	s.Kind, s.Prompt = hooks.Intercept, strings.Join(ps, "\n\n")
+	return s, len(ps) > 0
 }
 
 // defaultRuntimeRoot is $XDG_DATA_HOME/switcch/runtime (signal dirs + markers).
@@ -557,7 +574,7 @@ func (c *chat) tick() *move {
 	// A chat away from home: arm it to go back once home's limit has reset.
 	c.checkReturn(now)
 	// 1. An intercepted prompt (chat was armed and the user sent a message).
-	if s, ok := take(c.sigDir, hooks.Intercept); ok {
+	if s, ok := takeIntercept(c.sigDir); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
 		lim := cmp.Or(c.armedLim, 100)
 		tgt := c.next(lim)
@@ -891,7 +908,8 @@ func Run(ctx context.Context, o Options) error {
 			c.announceMove(c.active, m.to, win)
 		}
 		stopChild(cmd, exited)
-		if s, ok := take(sigDir, hooks.Intercept); ok {
+		if s, ok := takeIntercept(sigDir); ok {
+			c.sid = cmp.Or(s.SessionID, c.sid)
 			if m.hasPrompt {
 				m.prompt += "\n\n" + s.Prompt
 			} else {
