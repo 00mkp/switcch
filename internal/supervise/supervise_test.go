@@ -852,9 +852,16 @@ func TestModelCapDoesNotMarkAccountLimited(t *testing.T) {
 // dryUntil reports work dry until +3 fake minutes and personal until +5.
 func dryUntil(t *testing.T) {
 	t.Helper()
+	// Resets are timed from the run's first event (the hard limit, via first()),
+	// not the test start: startup under load can take longer than 3 fake minutes.
+	resetAnchor.Store(0)
 	scriptedUsage = func(a account.Account) (usage.Usage, error) {
 		mins := map[int]time.Duration{1: 3, 2: 5}[a.Slot]
-		return usage.Usage{FiveHour: usage.Window{Utilization: 100, HasReset: true, ResetsAt: scriptStart.Add(mins * time.Minute)}}, nil
+		base := clock().Add(time.Hour) // nothing happened yet: both simply full
+		if v := resetAnchor.Load(); v != 0 {
+			base = time.Unix(0, v)
+		}
+		return usage.Usage{FiveHour: usage.Window{Utilization: 100, HasReset: true, ResetsAt: base.Add(mins * time.Minute)}}, nil
 	}
 	t.Cleanup(func() { scriptedUsage = nil })
 }
@@ -945,7 +952,7 @@ func TestWaitForResetResumes(t *testing.T) {
 	dryUntil(t)
 	c := proactive()
 	c.WaitForReset = true
-	l, _, notes, _ := scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
+	l, _, notes, _ := scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, first(hardLimit)}})
 	if len(l) != 2 || l[1].ConfigDir != "/profiles/work" {
 		t.Fatalf("want a resume on work after its reset, got %+v", l)
 	}
@@ -957,12 +964,24 @@ func TestWaitForResetResumes(t *testing.T) {
 	}
 }
 
+func TestWaitForResetResumesLateLimit(t *testing.T) {
+	// The hard limit lands well after the fake Claude starts (as under load):
+	// the chat must still wait for work's reset, not "resume" on personal.
+	dryUntil(t)
+	c := proactive()
+	c.WaitForReset = true
+	l, _, _, _ := scripted(t, c, []account.Account{work, personal}, nil, []step{{250 * time.Millisecond, first(hardLimit)}})
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/work" {
+		t.Fatalf("want a resume on work after its reset, got %+v", l)
+	}
+}
+
 func TestWaitForResetCancelledByUser(t *testing.T) {
 	dryUntil(t)
 	c := proactive()
 	c.WaitForReset = true
 	l, _, _, _ := scripted(t, c, []account.Account{work, personal}, nil,
-		[]step{{10 * time.Millisecond, hardLimit}, {60 * time.Millisecond, busy}})
+		[]step{{10 * time.Millisecond, first(hardLimit)}, {60 * time.Millisecond, busy}})
 	if len(l) != 1 {
 		t.Fatalf("a chat the user took over must not be restarted, got %d launches", len(l))
 	}
@@ -970,7 +989,7 @@ func TestWaitForResetCancelledByUser(t *testing.T) {
 
 func TestWaitForResetOffByDefault(t *testing.T) {
 	dryUntil(t)
-	l, _, notes, _ := scripted(t, proactive(), []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
+	l, _, notes, _ := scripted(t, proactive(), []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, first(hardLimit)}})
 	if len(l) != 1 || len(waitNotes(notes)) != 0 {
 		t.Fatalf("default: no wait, no wait notification; got %d launches, notes %q", len(l), notes)
 	}
@@ -1140,7 +1159,7 @@ func TestMovesCollapseUseOneID(t *testing.T) {
 	c := proactive()
 	c.Trigger = "reactive"
 	for i := 0; i < 2; i++ {
-		scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
+		scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, first(hardLimit)}})
 	}
 	var ids []string
 	for _, id := range scriptedIDs {

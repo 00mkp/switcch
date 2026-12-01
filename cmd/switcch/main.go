@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/00mkp/switcch/internal/account"
@@ -668,6 +669,11 @@ func runStatusLine(stdin []byte, wrapped string, getenv func(string) string) str
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", wrapped)
 		cmd.Stdin = bytes.NewReader(stdin)
 		cmd.Env = os.Environ()
+		// The script and everything it starts (git, …) form one process group,
+		// killed as a whole on timeout; don't wait on stray children after that.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = 100 * time.Millisecond
 		b, err := cmd.Output()
 		if err == nil || len(b) > 0 {
 			out = string(b)

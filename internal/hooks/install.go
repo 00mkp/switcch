@@ -236,7 +236,7 @@ func statusLine(raw json.RawMessage, exe string, add bool) (json.RawMessage, err
 	}
 	obj, err := parseObject(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil // not an object (null, a string, …): not ours to touch
 	}
 	var cmd string
 	if c := get(obj, "command"); c == nil || json.Unmarshal(c, &cmd) != nil || cmd == "" {
@@ -245,6 +245,9 @@ func statusLine(raw json.RawMessage, exe string, add bool) (json.RawMessage, err
 	orig, wrapped := UnwrapStatusLine(cmd)
 	if !wrapped {
 		orig = cmd
+		if strings.Contains(cmd, "switcch") && strings.Contains(cmd, "statusline") {
+			return nil, nil // already switcch's own status line: wrapping it would show the label twice
+		}
 	}
 	next := orig
 	if add {

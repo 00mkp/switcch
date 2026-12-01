@@ -562,3 +562,24 @@ func TestStatusLineRunner(t *testing.T) {
 		t.Fatalf("a hung script must not hang the status line: %q after %v", got, time.Since(start))
 	}
 }
+
+func TestStatusLineScriptTimeout(t *testing.T) {
+	// A real status-line script that runs something slow (here: sleep, then
+	// echo) must not hold the status line past the timeout.
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, hooks.LabelFile), []byte("work"), 0o600)
+	env := func(k string) string {
+		if k == "SWITCCH_SIGNAL_DIR" {
+			return dir
+		}
+		return ""
+	}
+	o := statusTimeout
+	t.Cleanup(func() { statusTimeout = o })
+	statusTimeout = 100 * time.Millisecond
+	start := time.Now()
+	got := runStatusLine(nil, "sleep 5; echo x", env)
+	if d := time.Since(start); d > 2*time.Second || got != "work" {
+		t.Fatalf("got %q after %v: a script's slow children must not hang the status line", got, d)
+	}
+}

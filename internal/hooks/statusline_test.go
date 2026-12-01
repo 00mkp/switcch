@@ -93,3 +93,34 @@ func TestInstallAddsNoStatusLine(t *testing.T) {
 		t.Fatal("no status line configured: switcch must not add one")
 	}
 }
+
+func TestInstallLeavesPlainSwitcchStatusLine(t *testing.T) {
+	// The README's suggestion for users without a status line: wrapping it
+	// again would print the label twice.
+	p := filepath.Join(t.TempDir(), "settings.json")
+	_ = os.WriteFile(p, []byte(`{"statusLine": {"type": "command", "command": "switcch statusline"}}`), 0o644)
+	if err := Install(p, "/opt/bin/switcch"); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, _ := statusCmd(t, p); cmd != "switcch statusline" {
+		t.Fatalf("a plain 'switcch statusline' must be left alone: %q", cmd)
+	}
+}
+
+func TestInstallToleratesOddStatusLine(t *testing.T) {
+	// statusLine isn't switcch's: an unexpected value must never stop the
+	// hooks (failover) from being installed or removed.
+	for _, v := range []string{`null`, `"echo hi"`, `{"type": "command"}`} {
+		p := filepath.Join(t.TempDir(), "settings.json")
+		_ = os.WriteFile(p, []byte(`{"statusLine": `+v+`}`), 0o644)
+		if err := Install(p, "/opt/bin/switcch"); err != nil {
+			t.Fatalf("statusLine %s: %v", v, err)
+		}
+		if len(groupsFor(t, p, "Stop")) != 1 {
+			t.Fatalf("statusLine %s: hooks not installed", v)
+		}
+		if err := Uninstall(p); err != nil {
+			t.Fatalf("statusLine %s: uninstall: %v", v, err)
+		}
+	}
+}
