@@ -85,6 +85,21 @@ cd ~/code/project && switcch mcp
 
 One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (use these instead), `--trigger`, `--threshold`, `--mode`.
 
+## Per-account limits and a reserve
+
+Give an account its own line with `switcch limit <account> <1-100>` (`--clear` goes back to the global threshold):
+
+```sh
+switcch limit work 95       # work chats move on at 95%
+switcch limit personal 90   # keep the last 10% of personal in reserve
+```
+
+- **Chats leave an account at its limit**, and **no chat moves onto an account past its limit**, so work chats failing over can't eat personal's reserve.
+- **Nowhere to go?** A chat on an account at its limit (a pinned chat, or one whose other accounts are full too) **holds**: a running turn always finishes, but your next messages are held rather than sent, with a note in the chat, one notification, and `(at limit)` in the status line. Held messages are kept, and sent in order when the account resets or another account in the chat's list has room.
+- **Need it anyway?** Send `switcch use-reserve` as your message in that chat. That one chat may use the reserve until the account resets, and its held messages are sent now; other chats stay held.
+
+`switcch accounts` shows each account's limit. Running chats pick up changes within about a minute.
+
 ## The account in your status line
 
 If you have a Claude Code status line, `switcch setup` wraps it so switcch chats show their account in front: `work · …`, or `personal (from work) · …` for a chat that moved off its home account. Your status-line script itself is untouched and runs exactly as before; outside switcch chats its output is unchanged. `switcch uninstall-hooks` puts the original setting back. (No status line configured? switcch doesn't add one — set `statusLine` in `~/.claude/settings.json` to `{"type": "command", "command": "switcch statusline"}` to show just the account.)

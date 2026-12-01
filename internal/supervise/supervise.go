@@ -320,6 +320,11 @@ type chat struct {
 	lastReload    time.Time
 	lastHomeCheck time.Time
 
+	// The reserve (see reserve.go).
+	holding       bool      // at the account's own limit: new messages are held
+	reserveUntil  time.Time // "switcch use-reserve": don't hold before this
+	lastHoldCheck time.Time
+
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
 	// unless the user sends a message after waitSince.
 	waitUntil time.Time
@@ -355,6 +360,7 @@ type move struct {
 	model     string // same-account model fallback: relaunch with --model model
 	returning bool   // going back to the home account after its limit reset
 	fromModel string // …because this model hit its cap
+	fresh     bool   // no conversation yet: start one with the prompt (no --continue)
 }
 
 // record writes this chat to the session registry (best-effort) when its
@@ -532,6 +538,13 @@ func (c *chat) tick() *move {
 			notify("switcch", fmt.Sprintf("Can't move to %q: this chat can use %s.", s.Target, c.poolNames()))
 		}
 	}
+	// The user typed "switcch use-reserve".
+	if s, ok := take(c.sigDir, hooks.UseReserve); ok {
+		c.sid = cmp.Or(s.SessionID, c.sid)
+		if m := c.useReserve(now); m != nil {
+			return m
+		}
+	}
 	// A chat away from home: arm it to go back once home's limit has reset.
 	c.checkReturn(now)
 	// 1. An intercepted prompt (chat was armed and the user sent a message).
@@ -655,6 +668,10 @@ func (c *chat) tick() *move {
 			}
 			c.announce("threshold", c.active, win, text)
 		}
+	}
+	// The account's own limit: hold the chat's messages, or lift the hold.
+	if m := c.checkHold(now, busy); m != nil {
+		return m
 	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
 	if !c.waitUntil.IsZero() {
@@ -787,12 +804,7 @@ func Run(ctx context.Context, o Options) error {
 		}
 		c.pid = cmd.Process.Pid
 		_ = os.WriteFile(filepath.Join(sigDir, hooks.ChildPIDFile), []byte(strconv.Itoa(c.pid)), 0o600)
-		// The status line's account label: "work", or "personal (from work)".
-		label := name(c.active)
-		if c.active.Slot != c.home().Slot {
-			label += " (from " + name(c.home()) + ")"
-		}
-		_ = os.WriteFile(filepath.Join(sigDir, hooks.LabelFile), []byte(label), 0o600)
+		c.writeLabel()
 		c.record()
 		exited := make(chan error, 1)
 		go func() { exited <- cmd.Wait() }()
@@ -859,6 +871,17 @@ func Run(ctx context.Context, o Options) error {
 				m.prompt, m.hasPrompt = s.Prompt, true
 			}
 		}
+		// Messages held while the move was being made go along too.
+		if ps := hooks.TakeHeld(sigDir); len(ps) > 0 {
+			if m.hasPrompt {
+				m.prompt += "\n\n" + strings.Join(ps, "\n\n")
+			} else {
+				m.prompt, m.hasPrompt = strings.Join(ps, "\n\n"), true
+			}
+		}
+		if c.holding {
+			c.unhold()
+		}
 		captureBack(c.active)
 		carried, movedAt = "", time.Now()
 		if m.hasPrompt {
@@ -877,6 +900,9 @@ func Run(ctx context.Context, o Options) error {
 			c.model = m.model
 		}
 		args = relaunchArgs(o.ClaudeArgs, c.optSpec(), c.model, c.sid, msg)
+		if m.fresh && c.sid == "" { // nothing to continue: start the chat with the message
+			args = slices.DeleteFunc(args, func(a string) bool { return a == "--continue" })
+		}
 		c.hasConversation = true // resumed, or the carried message starts it
 		c.active, env = m.to, nextEnv
 	}

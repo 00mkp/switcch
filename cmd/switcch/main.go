@@ -320,6 +320,11 @@ Usage:
   switcch setup               install switcch's hooks into ~/.claude/settings.json
   switcch uninstall-hooks     remove exactly the hooks switcch installed
   switcch notify test         send a sample notification
+
+In a chat, as your message (not with !):
+  switcch move [account]      continue this chat on its next (or the named) account
+  switcch use-reserve         let this chat use its account past its limit until the reset
+
   switcch statusline [--wrap CMD]
                               print the chat's account (setup wraps your Claude Code
                               status line with this automatically)

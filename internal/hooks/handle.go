@@ -3,6 +3,7 @@ package hooks
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ const (
 	Intercept       Kind = "intercept"
 	// MoveRequest: the user typed "switcch move [account]" as their message.
 	MoveRequest Kind = "move-request"
+	// UseReserve: the user typed "switcch use-reserve" as their message.
+	UseReserve Kind = "use-reserve"
 )
 
 // Signal is what a hook observed.
@@ -41,7 +44,48 @@ const (
 	ChildPIDFile = "child.pid"
 	// LabelFile holds the chat's account label for the status line.
 	LabelFile = "label"
+	// HoldFile: supervisor: the chat's account is at its own limit with nowhere
+	// to go; prompts are held (content = account name).
+	HoldFile = "hold"
+	// HeldFile: hook: the held prompts, one JSON string per line, in order.
+	HeldFile = "held"
 )
+
+// AppendHeld adds a held prompt (in order; safe across hook processes).
+func AppendHeld(dir, prompt string) error {
+	b, err := json.Marshal(prompt)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, HeldFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// TakeHeld returns the held prompts in order and clears them.
+func TakeHeld(dir string) []string {
+	p := filepath.Join(dir, HeldFile)
+	tmp := p + ".taking"
+	if os.Rename(p, tmp) != nil {
+		return nil
+	}
+	b, _ := os.ReadFile(tmp)
+	_ = os.Remove(tmp)
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		var s string
+		if line != "" && json.Unmarshal([]byte(line), &s) == nil {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // Seams for the process table.
 var (
@@ -123,6 +167,9 @@ func Classify(event string, raw []byte) Signal {
 			}
 			return Signal{Kind: MoveRequest, SessionID: p.SessionID, Target: target}
 		}
+		if f := strings.Fields(strings.ToLower(p.Prompt)); len(f) == 2 && f[0] == "switcch" && f[1] == "use-reserve" {
+			return Signal{Kind: UseReserve, SessionID: p.SessionID}
+		}
 		return Signal{Kind: PromptSubmitted, SessionID: p.SessionID, Prompt: p.Prompt}
 	case "Stop":
 		return Signal{Kind: Stopped, SessionID: p.SessionID}
@@ -188,7 +235,20 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 			return 2, "switcch: couldn't hand the move to switcch (" + err.Error() + ")"
 		}
 		return 2, "switcch: moving this chat…"
+	case UseReserve:
+		if err := WriteSignal(dir, s); err != nil {
+			return 2, "switcch: couldn't hand that to switcch (" + err.Error() + ")"
+		}
+		return 2, "switcch: this chat may use the reserve until the limit resets — any held messages are sent now."
 	case PromptSubmitted:
+		// The account is at its own limit (a reserve): hold the message — never
+		// lose it — until the reset or "switcch use-reserve".
+		if acct, err := os.ReadFile(filepath.Join(dir, HoldFile)); err == nil {
+			if AppendHeld(dir, s.Prompt) == nil {
+				a := strings.TrimSpace(string(acct))
+				return 2, fmt.Sprintf(`switcch: %s is at its limit — message held. It's sent when %s resets, or now if you send "switcch use-reserve".`, a, a)
+			}
+		}
 		next, err := os.ReadFile(filepath.Join(dir, ArmedFile))
 		if err != nil { // not armed: let the prompt through untouched
 			_ = os.WriteFile(filepath.Join(dir, BusyFile), nil, 0o600)
