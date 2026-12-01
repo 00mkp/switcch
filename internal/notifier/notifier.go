@@ -128,6 +128,13 @@ func Install(version string) error {
 	// Tell LaunchServices about the (new) app so Notification Center shows its
 	// current icon rather than a cached one.
 	_ = run(ctx, lsregister, "-f", final)
+	// Notification Center caches an app's icon from its first banner, so an
+	// upgrade (e.g. from a version without an icon) keeps showing the old one
+	// until it restarts. macOS relaunches it at once; only banners on screen
+	// right now are cleared.
+	if IconInstalled {
+		_ = run(ctx, "killall", "NotificationCenter")
+	}
 	// Ask now, so the permission prompt appears at setup, not mid-chat. macOS
 	// only asks when the helper is launched as an app (via LaunchServices).
 	_ = run(ctx, "open", "-W", "-g", "-n", final, "--args", "--authorize")

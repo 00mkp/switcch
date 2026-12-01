@@ -237,6 +237,11 @@ func TestInstallAddsIcon(t *testing.T) {
 	if len(r.named("lsregister")) != 2 {
 		t.Fatal("setup must re-register the app so Notification Center picks up the icon")
 	}
+	// Notification Center caches an app's icon from its first banner (v0.1.3
+	// had none): restart it so banners show the new icon.
+	if k := r.named("killall"); len(k) != 2 || strings.Join(k[0].args, " ") != "NotificationCenter" || r.index("killall") < r.index("lsregister") {
+		t.Fatalf("setup must restart Notification Center after re-registering: %+v", k)
+	}
 	if !IconInstalled {
 		t.Fatal("IconInstalled must report the icon")
 	}
