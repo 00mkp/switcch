@@ -141,6 +141,23 @@ func (s *Store) SetFallback(ref string, refs []string) error {
 	return nil
 }
 
+// SetLimit sets ref's own usage line (1–100); 0 clears it (global threshold).
+func (s *Store) SetLimit(ref string, pct float64) error {
+	if pct < 0 || pct > 100 {
+		return fmt.Errorf("limit must be between 1 and 100 (or --clear), got %v", pct)
+	}
+	a, err := s.Resolve(ref)
+	if err != nil {
+		return err
+	}
+	for i := range s.Accounts {
+		if s.Accounts[i].Slot == a.Slot {
+			s.Accounts[i].Limit = pct
+		}
+	}
+	return nil
+}
+
 // Pool is the ordered account list a session on a uses: a, then a's own
 // fallback list (no transitive chaining; vanished slots are skipped).
 func (s *Store) Pool(a Account) []Account {

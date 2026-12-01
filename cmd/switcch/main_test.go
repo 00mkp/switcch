@@ -583,3 +583,30 @@ func TestStatusLineScriptTimeout(t *testing.T) {
 		t.Fatalf("got %q after %v: a script's slow children must not hang the status line", got, d)
 	}
 }
+
+func TestRouteLimit(t *testing.T) {
+	c, err := route([]string{"limit", "personal", "90"})
+	if err != nil || c.kind != "limit" || c.ref != "personal" || c.value != "90" {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	if c, err := route([]string{"limit", "personal", "--clear"}); err != nil || !c.clear {
+		t.Fatalf("--clear: %+v, %v", c, err)
+	}
+	for _, bad := range [][]string{{"limit", "personal"}, {"limit", "personal", "abc"}, {"limit", "personal", "120"}} {
+		if _, err := route(bad); err == nil {
+			t.Fatalf("%v must be rejected", bad)
+		}
+	}
+}
+
+func TestInChatCommandsFromShell(t *testing.T) {
+	// "switcch move" / "switcch use-reserve" are typed as a chat message; from a
+	// shell (or "!" in Claude) they must explain that, not try to launch an
+	// account called "move".
+	for _, w := range []string{"move", "use-reserve"} {
+		_, err := route([]string{w})
+		if err == nil || !strings.Contains(err.Error(), "message") {
+			t.Fatalf("%s from a shell: %v", w, err)
+		}
+	}
+}

@@ -15,4 +15,7 @@ type Account struct {
 	// Fallback is the ordered list of slots this account's sessions fail over
 	// to. Stored by slot so alias renames don't break it. Empty = pinned.
 	Fallback []int `json:"fallback,omitempty"`
+	// Limit (1–100) is this account's own usage line: chats leave it there and
+	// never move onto it past it. 0 = use the global threshold.
+	Limit float64 `json:"limit,omitempty"`
 }

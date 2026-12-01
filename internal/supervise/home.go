@@ -33,6 +33,14 @@ func (c *chat) line() float64 {
 	return 100
 }
 
+// lineFor is a's own usage line: its limit if set, else the global line.
+func (c *chat) lineFor(a account.Account) float64 {
+	if a.Limit > 0 {
+		return a.Limit
+	}
+	return c.line()
+}
+
 // bindingWindow is the window of a that must reset before a has room again:
 // the latest-resetting window at/over line; failing that (a just hit a limit
 // but its cached reading is still under it), its fullest window with a reset
@@ -64,7 +72,7 @@ func (c *chat) homeOverLine() bool {
 		return true
 	}
 	u, err := usageOf(h)
-	return err == nil && peak(u) >= c.line()
+	return err == nil && peak(u) >= c.lineFor(h)
 }
 
 // leaving returns the away record for a move about to happen if it takes the
@@ -76,7 +84,7 @@ func (c *chat) leaving(m *move) *away {
 	if c.active.Slot != h.Slot || m.to.Slot == h.Slot {
 		return nil
 	}
-	at, label := c.bindingWindow(h, c.line())
+	at, label := c.bindingWindow(h, c.lineFor(h))
 	return &away{window: label, resetsAt: at, since: clock(), sticky: m.manual && !c.homeOverLine()}
 }
 
@@ -114,7 +122,7 @@ func (c *chat) homeReady(now time.Time) bool {
 		return false
 	}
 	u, readAt, err := usageFresh(h)
-	return err == nil && readAt.After(freshAfter) && peak(u) < c.line()
+	return err == nil && readAt.After(freshAfter) && peak(u) < c.lineFor(h)
 }
 
 // checkReturn arms a chat that is away to go home once homeReady (checked at

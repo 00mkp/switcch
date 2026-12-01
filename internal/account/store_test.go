@@ -161,3 +161,30 @@ func TestFallbackSurvivesAliasRenameAndReload(t *testing.T) {
 		t.Fatalf("fallback should follow the slot across rename+reload, pool = %+v", pool)
 	}
 }
+
+func TestSetLimit(t *testing.T) {
+	s := newTempStore(t)
+	s.Add(Account{Email: "a@x.com", Alias: "personal"})
+	if err := s.SetLimit("personal", 90); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []float64{-1, 101} {
+		if err := s.SetLimit("personal", bad); err == nil {
+			t.Fatalf("limit %v must be rejected", bad)
+		}
+	}
+	if err := s.SetLimit("nobody", 50); err == nil {
+		t.Fatal("unknown account must be an error")
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := Load()
+	if a, _ := r.Resolve("personal"); a.Limit != 90 {
+		t.Fatalf("limit not persisted: %+v", a)
+	}
+	_ = s.SetLimit("personal", 0)
+	if a, _ := s.Resolve("personal"); a.Limit != 0 {
+		t.Fatal("0 clears the limit")
+	}
+}

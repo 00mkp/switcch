@@ -97,3 +97,45 @@ func TestLabelFollowsTheChat(t *testing.T) {
 		t.Fatalf("label: %q then %q", atStart, afterMove)
 	}
 }
+
+func TestLeaveAtAccountLimit(t *testing.T) {
+	// Global threshold 95, but work has its own limit of 80: at 85 it leaves.
+	c := proactive()
+	c.Threshold = 95
+	w := work
+	w.Limit = 80
+	l, _, _, _ := scripted(t, c, []account.Account{w, personal}, map[int]float64{1: 85},
+		[]step{{10 * time.Millisecond, busy}, {150 * time.Millisecond, stopped}})
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("work over its own limit must move, got %+v", l)
+	}
+}
+
+func TestAccountLimitWatchedWhenReactive(t *testing.T) {
+	w := work
+	w.Limit = 80
+	l, _, _, _ := scripted(t, reactive(), []account.Account{w, personal}, map[int]float64{1: 85},
+		[]step{{10 * time.Millisecond, busy}, {150 * time.Millisecond, stopped}})
+	if len(l) != 2 {
+		t.Fatalf("an account limit applies even with trigger reactive, got %+v", l)
+	}
+}
+
+func TestNoMoveOntoAccountOverItsLimit(t *testing.T) {
+	// personal keeps a reserve: limit 90, at 92 — a work chat at its hard limit
+	// must not move onto it.
+	ctl, _, _, _ := scripted(t, reactive(), []account.Account{work, personal}, map[int]float64{2: 92},
+		[]step{{10 * time.Millisecond, first(hardLimit)}})
+	if len(ctl) != 2 || ctl[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("control: without a limit the chat moves to personal, got %+v", ctl)
+	}
+	p := personal
+	p.Limit = 90
+	l, _, _, _ := scripted(t, reactive(), []account.Account{work, p}, map[int]float64{2: 92},
+		[]step{{10 * time.Millisecond, first(hardLimit)}})
+	for _, r := range l {
+		if r.ConfigDir == "/profiles/personal" {
+			t.Fatalf("moved onto personal past its limit: %+v", l)
+		}
+	}
+}

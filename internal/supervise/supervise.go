@@ -171,7 +171,11 @@ func next(pool []account.Account, active account.Account, usageOf func(account.A
 		if a.Slot == active.Slot || skip(a) {
 			continue
 		}
-		if u, err := usageOf(a); err == nil && peak(u) >= limit {
+		lim := limit
+		if a.Limit > 0 && a.Limit < lim {
+			lim = a.Limit // the target's own line (e.g. a reserve) also applies
+		}
+		if u, err := usageOf(a); err == nil && peak(u) >= lim {
 			continue
 		}
 		return &pool[i]
@@ -626,9 +630,9 @@ func (c *chat) tick() *move {
 		var reading usage.Usage
 		if c.limitedFresh(c.active) {
 			over, byMarker = true, true
-		} else if cfg.Trigger == "proactive" {
-			if u, err := usageOf(c.active); err == nil && peak(u) >= cfg.Threshold {
-				over, lim, reading = true, cfg.Threshold, u
+		} else if cfg.Trigger == "proactive" || c.active.Limit > 0 {
+			if u, err := usageOf(c.active); err == nil && peak(u) >= c.lineFor(c.active) {
+				over, lim, reading = true, c.line(), u
 			}
 		}
 		if over && auto {
@@ -639,7 +643,7 @@ func (c *chat) tick() *move {
 		if over && !byMarker && !c.announcedOver {
 			c.announcedOver = true
 			pct := peak(reading)
-			win, _ := c.bindingWindow(c.active, lim)
+			win, _ := c.bindingWindow(c.active, c.lineFor(c.active))
 			text := fmt.Sprintf("%s is at %.0f%% — %s on it.", name(c.active), pct, chats(chatsOn(c.active.Slot)))
 			switch {
 			case auto && c.armedTo != nil:

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -256,6 +257,23 @@ func route(args []string) (command, error) {
 			return command{}, errors.New("usage: switcch fallback <account> <account>... | switcch fallback <account> --clear")
 		}
 		return c, nil
+	case "limit":
+		const u = "usage: switcch limit <account> <1-100> | switcch limit <account> --clear"
+		if len(args) != 3 {
+			return command{}, errors.New(u)
+		}
+		c := command{kind: "limit", ref: args[1]}
+		if args[2] == "--clear" {
+			c.clear = true
+			return c, nil
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(args[2], "%"), 64); err != nil || v < 1 || v > 100 {
+			return command{}, errors.New(u)
+		}
+		c.value = strings.TrimSuffix(args[2], "%")
+		return c, nil
+	case "move", "use-reserve":
+		return command{}, fmt.Errorf("\"switcch %s\" works inside a switcch chat: type it there as your message (as plain text, not with !)", args[0])
 	case "mcp":
 		return command{kind: "mcp"}, nil
 	case "version":
@@ -292,6 +310,9 @@ Usage:
   switcch list                accounts with usage (5h/7d) and live sessions
   switcch status --json       machine-readable status
   switcch remove <account>    forget an account (deletes its stored credential)
+  switcch limit <account> <1-100> | --clear
+                              the account's own usage line: chats leave it there and
+                              never move onto it past it (overrides the threshold)
   switcch fallback <account> <account>...
                               set where an account's sessions fail over to (once)
   switcch fallback <account> --clear
@@ -457,7 +478,11 @@ func run(args []string) error {
 				}
 				fb = "  → fallback: " + strings.Join(names, ", ")
 			}
-			fmt.Printf("  %d: %s%s%s\n", a.Slot, a.Email, label, fb)
+			lim := ""
+			if a.Limit > 0 {
+				lim = fmt.Sprintf("  limit %.0f%%", a.Limit)
+			}
+			fmt.Printf("  %d: %s%s%s%s\n", a.Slot, a.Email, label, lim, fb)
 		}
 		return nil
 	case "list":
@@ -511,6 +536,23 @@ func run(args []string) error {
 			fmt.Printf("%s is now pinned (no fallback)\n", cmd.ref)
 		} else {
 			fmt.Printf("%s now falls back to: %s\n", cmd.ref, strings.Join(cmd.refs, ", "))
+		}
+		return nil
+	case "limit":
+		pct := 0.0
+		if !cmd.clear {
+			pct, _ = strconv.ParseFloat(cmd.value, 64)
+		}
+		if err := store.SetLimit(cmd.ref, pct); err != nil {
+			return err
+		}
+		if err := store.Save(); err != nil {
+			return err
+		}
+		if cmd.clear {
+			fmt.Printf("%s now uses the global threshold\n", cmd.ref)
+		} else {
+			fmt.Printf("%s: chats leave it at %.0f%%, and no chat moves onto it past %.0f%%\n", cmd.ref, pct, pct)
 		}
 		return nil
 	case "mcp":
