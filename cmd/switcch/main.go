@@ -6,10 +6,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -296,6 +298,9 @@ Usage:
   switcch setup               install switcch's hooks into ~/.claude/settings.json
   switcch uninstall-hooks     remove exactly the hooks switcch installed
   switcch notify test         send a sample notification
+  switcch statusline [--wrap CMD]
+                              print the chat's account (setup wraps your Claude Code
+                              status line with this automatically)
   switcch config show | set <key> <value>
                               trigger (proactive|reactive), threshold (1-100),
                               mode (auto|advisory), idleMigrateMinutes,
@@ -643,6 +648,41 @@ func makeReload(cmd command, a account.Account) func() (config.Config, []account
 	}
 }
 
+var statusTimeout = 3 * time.Second
+
+// runStatusLine is `switcch statusline [--wrap CMD]`: it runs the user's own
+// status-line command (if any) exactly as Claude would — same stdin — and, in
+// a switcch chat, puts the chat's account in front of its first line. Outside
+// switcch chats the output is unchanged. A slow command can't hang it.
+func runStatusLine(stdin []byte, wrapped string, getenv func(string) string) string {
+	label := ""
+	if dir := getenv("SWITCCH_SIGNAL_DIR"); dir != "" {
+		if b, err := os.ReadFile(filepath.Join(dir, hooks.LabelFile)); err == nil {
+			label = strings.TrimSpace(string(b))
+		}
+	}
+	out := ""
+	if wrapped != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", wrapped)
+		cmd.Stdin = bytes.NewReader(stdin)
+		cmd.Env = os.Environ()
+		b, err := cmd.Output()
+		if err == nil || len(b) > 0 {
+			out = string(b)
+		}
+	}
+	switch {
+	case label == "":
+		return out
+	case strings.TrimSpace(out) == "":
+		return label
+	default:
+		return label + " · " + out
+	}
+}
+
 // resolvePool is the session's account pool: the account plus its configured
 // fallback, unless --pin (just the account) or --fallback (override list).
 func resolvePool(store *account.Store, a account.Account, cmd command) ([]account.Account, error) {
@@ -685,6 +725,16 @@ func effectiveConfig(cmd command) (config.Config, error) {
 func main() {
 	// Hook entry point: dispatched before anything else so it stays fast and is
 	// inert (exit 0) outside switcch sessions.
+	// Status line: also dispatched first, since Claude runs it on every refresh.
+	if len(os.Args) >= 2 && os.Args[1] == "statusline" {
+		wrapped := ""
+		if len(os.Args) >= 4 && os.Args[2] == "--wrap" {
+			wrapped = os.Args[3]
+		}
+		in, _ := io.ReadAll(os.Stdin)
+		fmt.Print(runStatusLine(in, wrapped, os.Getenv))
+		return
+	}
 	if len(os.Args) >= 3 && os.Args[1] == "__hook" {
 		code, msg := hooks.HandleHook(os.Args[2], os.Stdin, os.Getenv)
 		if msg != "" {

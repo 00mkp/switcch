@@ -39,6 +39,8 @@ const (
 	BusyFile  = "busy"  // hook: a turn is in progress (prompt submitted, no Stop yet)
 	// ChildPIDFile holds the pid of the Claude process the supervisor started.
 	ChildPIDFile = "child.pid"
+	// LabelFile holds the chat's account label for the status line.
+	LabelFile = "label"
 )
 
 // Seams for the process table.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/00mkp/switcch/internal/account"
 	"github.com/00mkp/switcch/internal/config"
+	"github.com/00mkp/switcch/internal/hooks"
 	"github.com/00mkp/switcch/internal/oauth"
 	"github.com/00mkp/switcch/internal/session"
 	"github.com/00mkp/switcch/internal/usage"
@@ -524,4 +525,40 @@ func bump(t *testing.T, p string) {
 	}
 	next := fi.ModTime().Add(2 * time.Second)
 	_ = os.Chtimes(p, next, next)
+}
+
+func TestStatusLineRunner(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, hooks.LabelFile), []byte("work"), 0o600)
+	in := func(k string) string {
+		if k == "SWITCCH_SIGNAL_DIR" {
+			return dir
+		}
+		return ""
+	}
+	out := func(string) string { return "" }
+	cases := []struct {
+		name, cmd, stdin string
+		env              func(string) string
+		want             string
+	}{
+		{"prefixed", "echo hi", "", in, "work · hi\n"},
+		{"plain claude: unchanged", "echo hi", "", out, "hi\n"},
+		{"failing script: label alone", "exit 3", "", in, "work"},
+		{"multi-line: first line only", `printf 'a\nb\n'`, "", in, "work · a\nb\n"},
+		{"stdin passed through", "cat", `{"model":"x"}`, in, `work · {"model":"x"}`},
+		{"label only (no wrap)", "", "", in, "work"},
+	}
+	for _, c := range cases {
+		if got := runStatusLine([]byte(c.stdin), c.cmd, c.env); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	o := statusTimeout
+	t.Cleanup(func() { statusTimeout = o })
+	statusTimeout = 100 * time.Millisecond
+	start := time.Now()
+	if got := runStatusLine(nil, "sleep 5", in); got != "work" || time.Since(start) > 2*time.Second {
+		t.Fatalf("a hung script must not hang the status line: %q after %v", got, time.Since(start))
+	}
 }

@@ -783,6 +783,12 @@ func Run(ctx context.Context, o Options) error {
 		}
 		c.pid = cmd.Process.Pid
 		_ = os.WriteFile(filepath.Join(sigDir, hooks.ChildPIDFile), []byte(strconv.Itoa(c.pid)), 0o600)
+		// The status line's account label: "work", or "personal (from work)".
+		label := name(c.active)
+		if c.active.Slot != c.home().Slot {
+			label += " (from " + name(c.home()) + ")"
+		}
+		_ = os.WriteFile(filepath.Join(sigDir, hooks.LabelFile), []byte(label), 0o600)
 		c.record()
 		exited := make(chan error, 1)
 		go func() { exited <- cmd.Wait() }()

@@ -4,12 +4,15 @@ package supervise
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/00mkp/switcch/internal/account"
 	"github.com/00mkp/switcch/internal/config"
+	"github.com/00mkp/switcch/internal/hooks"
 )
 
 // reloadAfter: the settings file "changes" once flip is set, to cfg/pool.
@@ -79,5 +82,18 @@ func TestReloadPoolWhileAway(t *testing.T) {
 		[]step{{10 * time.Millisecond, first(hardLimit)}, {0, when(launched(2), setFlag(&flip))}, {0, after(150, stopped)}})
 	if accounts(l) != "work,personal" {
 		t.Fatalf("a fallback change while away leaves the chat where it is: %s", accounts(l))
+	}
+}
+
+func TestLabelFollowsTheChat(t *testing.T) {
+	workResetsAt3m(t, 100)
+	var atStart, afterMove string
+	read := func(dst *string) func(string) {
+		return func(d string) { b, _ := os.ReadFile(filepath.Join(d, hooks.LabelFile)); *dst = string(b) }
+	}
+	scripted(t, reactive(), []account.Account{work, personal}, nil,
+		[]step{{0, read(&atStart)}, {10 * time.Millisecond, first(hardLimit)}, {0, when(launched(2), after(50, read(&afterMove)))}})
+	if atStart != "work" || afterMove != "personal (from work)" {
+		t.Fatalf("label: %q then %q", atStart, afterMove)
 	}
 }

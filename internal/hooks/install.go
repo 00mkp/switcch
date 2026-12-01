@@ -228,6 +228,40 @@ func lockFile(p string) (func(), error) {
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
+// statusLine wraps (add) or unwraps the status-line command so switcch chats
+// show their account. nil: leave it as is (none configured, or not a command).
+func statusLine(raw json.RawMessage, exe string, add bool) (json.RawMessage, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	obj, err := parseObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	var cmd string
+	if c := get(obj, "command"); c == nil || json.Unmarshal(c, &cmd) != nil || cmd == "" {
+		return nil, nil
+	}
+	orig, wrapped := UnwrapStatusLine(cmd)
+	if !wrapped {
+		orig = cmd
+	}
+	next := orig
+	if add {
+		next = WrapStatusLine(orig, exe)
+	}
+	if next == cmd {
+		return nil, nil
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(next); err != nil {
+		return nil, err
+	}
+	return emitObject(set(obj, "command", bytes.TrimSpace(b.Bytes()))), nil
+}
+
 // render returns settings b (nil = no file) with switcch's hooks added or
 // removed, preserving every other key, hook and the key order.
 func render(b []byte, path, exe string, add bool) ([]byte, error) {
@@ -274,6 +308,11 @@ func render(b []byte, path, exe string, add bool) ([]byte, error) {
 		top = del(top, "hooks")
 	} else {
 		top = set(top, "hooks", emitObject(hk))
+	}
+	if sl, err := statusLine(get(top, "statusLine"), exe, add); err != nil {
+		return nil, fmt.Errorf("hooks: %s has a malformed \"statusLine\": %w", path, err)
+	} else if sl != nil {
+		top = set(top, "statusLine", sl)
 	}
 	var out bytes.Buffer
 	if err := json.Indent(&out, emitObject(top), "", "  "); err != nil {
