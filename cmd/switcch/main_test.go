@@ -456,3 +456,17 @@ func TestRouteNotifyTest(t *testing.T) {
 		t.Fatal("bare 'notify' needs a subcommand")
 	}
 }
+
+func TestSetupNotifierMessage(t *testing.T) {
+	if m := setupNotifierMessage(errors.New("swiftc not found"), "", nil); !strings.Contains(m, "Script Editor") {
+		t.Fatalf("install failed: %q", m)
+	}
+	if m := setupNotifierMessage(nil, "authorized", nil); !strings.Contains(m, "Installed") || strings.Contains(m, "System Settings") {
+		t.Fatalf("allowed: %q", m)
+	}
+	for _, st := range []string{"denied", "notDetermined"} {
+		if m := setupNotifierMessage(nil, st, nil); !strings.Contains(m, "System Settings → Notifications → switcch") {
+			t.Fatalf("%s: setup must say how to turn notifications on, got %q", st, m)
+		}
+	}
+}

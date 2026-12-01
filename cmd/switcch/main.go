@@ -328,6 +328,20 @@ func versionString(info *debug.BuildInfo, ldflag string) string {
 	return "dev"
 }
 
+// setupNotifierMessage reports how switcch's notifications will arrive after setup.
+func setupNotifierMessage(installErr error, status string, statusErr error) string {
+	switch {
+	case installErr != nil:
+		return fmt.Sprintf("Notifications will come from Script Editor instead: %v", installErr)
+	case statusErr != nil:
+		return fmt.Sprintf("Installed the notifier at %s (couldn't check whether macOS allows it: %v).", notifier.AppPath(), statusErr)
+	case status == "authorized" || status == "provisional" || status == "ephemeral":
+		return fmt.Sprintf("Installed the notifier at %s.", notifier.AppPath())
+	default:
+		return fmt.Sprintf("Installed the notifier at %s, but macOS isn't letting it show notifications yet (%s). Turn them on in System Settings → Notifications → switcch.", notifier.AppPath(), status)
+	}
+}
+
 // configText renders `switcch config show`.
 func configText(c config.Config) string {
 	ev := c.EventCommand
@@ -502,11 +516,12 @@ func run(args []string) error {
 		fmt.Printf("Installed switcch hooks (%s) in %s\n", strings.Join(hooks.Events, ", "), p)
 		info, _ := debug.ReadBuildInfo()
 		fmt.Println("Building switcch's notifier app… (macOS may ask you to allow notifications from switcch)")
-		if err := notifier.Install(versionString(info, version)); err != nil {
-			fmt.Printf("Notifications will come from Script Editor instead: %v\n", err)
-		} else {
-			fmt.Printf("Installed the notifier at %s\n", notifier.AppPath())
+		ierr := notifier.Install(versionString(info, version))
+		st, serr := "", error(nil)
+		if ierr == nil {
+			st, serr = notifier.Status()
 		}
+		fmt.Println(setupNotifierMessage(ierr, st, serr))
 		return nil
 	case "notify-test":
 		st, err := notifier.Status()

@@ -104,13 +104,45 @@ func limitedMarker(root string, a account.Account) string {
 
 func markLimited(root string, a account.Account) {
 	_ = os.WriteFile(limitedMarker(root, a), nil, 0o600)
-	now := time.Now()
+	now := clock() // same clock as usage reset times, which markers are compared with
 	_ = os.Chtimes(limitedMarker(root, a), now, now)
 }
 
 func limitedRecently(root string, a account.Account) bool {
 	fi, err := os.Stat(limitedMarker(root, a))
 	return err == nil && time.Since(fi.ModTime()) < limitedTTL
+}
+
+// lastReset is the most recent window reset of a that has already happened
+// (zero when unknown): a window resetting at R started at R minus its length.
+func lastReset(a account.Account) time.Time {
+	u, err := usageOf(a)
+	if err != nil {
+		return time.Time{}
+	}
+	var last time.Time
+	for _, w := range []struct {
+		w   usage.Window
+		len time.Duration
+	}{{u.FiveHour, 5 * time.Hour}, {u.SevenDay, 7 * 24 * time.Hour}} {
+		if !w.w.HasReset {
+			continue
+		}
+		if prev := w.w.ResetsAt.Add(-w.len); !prev.After(clock()) && prev.After(last) {
+			last = prev
+		}
+	}
+	return last
+}
+
+// limitedFresh: a hit a hard limit recently AND after its last reset — a
+// marker from before a reset says nothing about the new window.
+func (c *chat) limitedFresh(a account.Account) bool {
+	fi, err := os.Stat(limitedMarker(c.mroot, a))
+	if err != nil || clock().Sub(fi.ModTime()) >= limitedTTL {
+		return false
+	}
+	return fi.ModTime().After(lastReset(a))
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -277,6 +309,7 @@ type chat struct {
 	// Return home (see home.go).
 	away          *away
 	returning     bool // armed to go home at the next safe point
+	announcedOver bool // this launch already announced its threshold crossing
 	lastHomeCheck time.Time
 
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
@@ -356,7 +389,7 @@ func (c *chat) startWait() {
 }
 
 func (c *chat) skipWait(a account.Account) bool  { return c.failed[a.Slot] }
-func (c *chat) isLimited(a account.Account) bool { return limitedRecently(c.mroot, a) }
+func (c *chat) isLimited(a account.Account) bool { return c.limitedFresh(a) }
 
 // folder is the chat's folder name, for notifications.
 func (c *chat) folder() string { return filepath.Base(c.cwd) }
@@ -384,7 +417,7 @@ func (c *chat) skip(a account.Account) bool {
 	if t, ok := c.capped[a.Slot]; ok && time.Since(t) < limitedTTL {
 		return true
 	}
-	return c.failed[a.Slot] || limitedRecently(c.mroot, a)
+	return c.failed[a.Slot] || c.limitedFresh(a)
 }
 
 func (c *chat) next(limit float64) *account.Account {
@@ -418,7 +451,12 @@ func (c *chat) disarm() {
 // retarget re-checks an armed target at switch time (its usage may have moved).
 func (c *chat) retarget() *account.Account {
 	if c.returning {
-		return &c.o.Pool[0]
+		if c.homeReady(clock()) {
+			return &c.o.Pool[0]
+		}
+		c.returning = false // home filled up or refused again since arming
+		c.disarm()
+		return nil
 	}
 	tgt := c.next(c.armedLim)
 	if tgt == nil {
@@ -475,7 +513,11 @@ func (c *chat) tick() *move {
 		lim := cmp.Or(c.armedLim, 100)
 		tgt := c.next(lim)
 		if c.returning {
-			tgt = &c.o.Pool[0]
+			tgt = nil // home not ready after all: deliver the message here
+			if c.homeReady(clock()) {
+				tgt = &c.o.Pool[0]
+			}
+			c.returning = tgt != nil
 		}
 		if decide(hookEvent{kind: hooks.Intercept, hasTarget: tgt != nil, mode: cfg.Mode}) == switchWithPrompt {
 			m := &move{to: c.active, limit: lim, prompt: s.Prompt, hasPrompt: true}
@@ -522,7 +564,7 @@ func (c *chat) tick() *move {
 		}
 		// Not moving: tell the user once for this account (an automatic move
 		// is announced as a move instead).
-		win, _ := windowOf(c.active, 100)
+		win, _ := c.bindingWindow(c.active, 100)
 		text := fmt.Sprintf("%s hit its usage limit — %s on it.", name(c.active), chats(chatsOn(c.active.Slot)))
 		if tgt != nil && !auto {
 			text += fmt.Sprintf(` Send "switcch move" in a chat to continue it on %s.`, name(*tgt))
@@ -552,27 +594,29 @@ func (c *chat) tick() *move {
 	if busy {
 		c.idle = now
 	}
-	// 4. Arming: another chat hit a hard limit on this account, or (proactive)
-	// this account crossed the threshold.
-	if c.armedTo == nil {
-		over, lim := false, 100.0
-		if limitedRecently(c.mroot, c.active) {
-			over = true
-		} else if cfg.Trigger == "proactive" && time.Since(c.lastPoll) >= usagePollInterval {
-			c.lastPoll = time.Now()
+	// 4. Arming: another chat hit a hard limit on this account (a marker newer
+	// than its last reset), or (proactive) this account crossed the threshold.
+	// Checked once per usage poll, not every tick.
+	if c.armedTo == nil && time.Since(c.lastPoll) >= usagePollInterval {
+		c.lastPoll = time.Now()
+		over, lim, byMarker := false, 100.0, false
+		var reading usage.Usage
+		if c.limitedFresh(c.active) {
+			over, byMarker = true, true
+		} else if cfg.Trigger == "proactive" {
 			if u, err := usageOf(c.active); err == nil && peak(u) >= cfg.Threshold {
-				over, lim = true, cfg.Threshold
+				over, lim, reading = true, cfg.Threshold, u
 			}
 		}
-		if over {
-			if auto {
-				c.arm(lim)
-			}
-			pct := lim
-			if u, err := usageOf(c.active); err == nil {
-				pct = peak(u)
-			}
-			win, _ := windowOf(c.active, lim)
+		if over && auto {
+			c.arm(lim)
+		}
+		// A marker means another chat already hit the limit — that chat's limit
+		// notice covers it. Announce only a threshold crossing, once per launch.
+		if over && !byMarker && !c.announcedOver {
+			c.announcedOver = true
+			pct := peak(reading)
+			win, _ := c.bindingWindow(c.active, lim)
 			text := fmt.Sprintf("%s is at %.0f%% — %s on it.", name(c.active), pct, chats(chatsOn(c.active.Slot)))
 			switch {
 			case auto && c.armedTo != nil:
@@ -706,7 +750,7 @@ func Run(ctx context.Context, o Options) error {
 	for {
 		clearMarkers(sigDir)
 		c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
-		c.returning = false
+		c.returning, c.announcedOver = false, false
 		c.waitUntil = time.Time{}
 		cmd := command(claude, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -766,8 +810,12 @@ func Run(ctx context.Context, o Options) error {
 		// Automatic moves to another account are announced (one notification
 		// per account pair and window, counting up); a move the user typed or a
 		// model fallback (its in-chat note suffices) is not.
-		if !m.manual && m.model == "" && m.to.Slot != c.active.Slot {
-			win, _ := windowOf(c.active, m.limit)
+		if c.returning && m.to.Slot == c.home().Slot {
+			m.returning = true
+		}
+		leave := c.leaving(m) // what it leaves for, read before stopping Claude
+		if !m.manual && !m.returning && m.model == "" && m.to.Slot != c.active.Slot {
+			win, _ := c.bindingWindow(c.active, m.limit)
 			c.announceMove(c.active, m.to, win)
 		}
 		stopChild(cmd, exited)
@@ -783,14 +831,11 @@ func Run(ctx context.Context, o Options) error {
 		if m.hasPrompt {
 			carried = m.prompt
 		}
-		if c.returning && m.to.Slot == c.home().Slot {
-			m.returning = true
-		}
 		msg := c.message(m)
 		if m.returning {
 			c.announceReturn(c.away)
 		}
-		c.noteMove(m)
+		c.arrived(m, leave)
 		c.returning = false
 		if m.to.Slot != c.active.Slot { // new account: its own model allowances
 			c.model, c.triedModels = "", map[string]bool{}

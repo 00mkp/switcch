@@ -3,6 +3,7 @@
 package supervise
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"time"
@@ -16,6 +17,11 @@ import (
 
 // Seams.
 var (
+	// usageFresh is an account's usage and when that reading was taken (the
+	// shared cache can serve readings minutes old).
+	usageFresh = func(a account.Account) (usage.Usage, time.Time, error) {
+		return usage.Cached(context.Background(), a)
+	}
 	// send is the one path to the user's notifications (title, body, id, thread).
 	send = notifier.Post
 	// chatsOn counts the running switcch chats on an account (slot).
@@ -53,7 +59,7 @@ func windowOf(a account.Account, line float64) (time.Time, string) {
 		w     usage.Window
 		label string
 	}{{u.FiveHour, "5-hour"}, {u.SevenDay, "weekly"}} {
-		if w.w.Utilization >= line && w.w.HasReset && w.w.ResetsAt.After(at) {
+		if w.w.Utilization >= line && w.w.HasReset && w.w.ResetsAt.After(clock()) && w.w.ResetsAt.After(at) {
 			at, label = w.w.ResetsAt, w.label
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -268,6 +269,15 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 		recordSession, chatsOn = o10, o11
 	})
 	// Never touch the real registry; a test may watch the records via testRecord.
+	o12 := usageFresh
+	t.Cleanup(func() { usageFresh = o12 })
+	usageFresh = func(a account.Account) (usage.Usage, time.Time, error) {
+		u, err := usageOf(a)
+		if scriptedReadAt != nil {
+			return u, scriptedReadAt(a), err
+		}
+		return u, clock(), err
+	}
 	recordSession = func(x session.Session) error {
 		if testRecord != nil {
 			testRecord(x)
@@ -486,7 +496,8 @@ type step struct {
 func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[int]float64, steps []step) (launches []launchRec, polls int, notes []string, root string) {
 	t.Helper()
 	root = cmp.Or(scriptedRoot, t.TempDir())
-	logp := fakeSeams(t, fake{act: cmp.Or(scriptedAct, "block")}, "FAKE_WAIT=700ms")
+	logp := fakeSeams(t, fake{act: cmp.Or(scriptedAct, "block")}, "FAKE_WAIT="+cmp.Or(scriptedWait, "700ms"))
+	scriptedLog = logp
 	o1, o2, o3 := usagePollInterval, send, clock
 	t.Cleanup(func() { usagePollInterval, send, clock = o1, o2, o3 })
 	if scriptedChildren != nil {
@@ -515,29 +526,46 @@ func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[
 	scriptStart = start
 	clock = func() time.Time { return start.Add(time.Since(start) * 1000) }
 
+	// Steps never outlive the run: a leftover waiting step would read the next
+	// test's state.
+	stepsStopped.Store(false)
+	var stepsDone sync.WaitGroup
+	stepsDone.Add(1)
 	go func() {
+		defer stepsDone.Done()
 		// Time steps from when the first Claude is actually running (its pid
 		// is recorded), not from Run's start: under load, starting the fake
 		// can take long enough that it would exit before a step fires.
-		for i := 0; i < 500; i++ {
-			if m, _ := filepath.Glob(filepath.Join(root, "sess-*", hooks.ChildPIDFile)); len(m) > 0 {
+		for i := 0; i < 1000; i++ {
+			// The first Claude is up AND has recorded its launch (under -race the
+			// fake can be slow to log; a step must not move it before that).
+			if m, _ := filepath.Glob(filepath.Join(root, "sess-*", hooks.ChildPIDFile)); len(m) > 0 && countLines(logp) >= 1 {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		for _, s := range steps {
 			time.Sleep(s.after)
+			if stepsStopped.Load() {
+				return
+			}
 			dirs, _ := filepath.Glob(filepath.Join(root, "sess-*"))
 			if len(dirs) == 1 {
 				s.do(dirs[0])
 			}
 		}
 	}()
-	if err := Run(context.Background(), Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root}); err != nil {
+	err := Run(context.Background(), Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root})
+	stepsStopped.Store(true)
+	stepsDone.Wait()
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	return readLaunches(t, logp), polls, notes, root
 }
+
+// stepsStopped tells a scripted run's steps that the run is over.
+var stepsStopped atomic.Bool
 
 // scriptedArgs / scriptedChildren customise the next scripted run.
 var (
@@ -546,9 +574,12 @@ var (
 	scriptedUsage    func(account.Account) (usage.Usage, error)
 	scriptedRoot     string // share one runtime dir between scripted runs ("" = fresh)
 	testRecord       func(session.Session)
-	scriptedAct      string    // fake claude behaviour ("" = block on the first launch only)
-	scriptedIDs      []string  // notification ids sent in the last scripted run(s)
-	scriptStart      time.Time // the scripted run's fake-clock origin
+	scriptedAct      string                          // fake claude behaviour ("" = block on the first launch only)
+	scriptedWait     string                          // fake claude lifetime ("" = 700ms)
+	scriptedLog      string                          // launches log of the current scripted run
+	scriptedReadAt   func(account.Account) time.Time // when the (cached) reading was taken
+	scriptedIDs      []string                        // notification ids sent in the last scripted run(s)
+	scriptStart      time.Time                       // the scripted run's fake-clock origin
 )
 
 func busy(dir string) { _ = os.WriteFile(filepath.Join(dir, hooks.BusyFile), nil, 0o600) }

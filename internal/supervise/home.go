@@ -18,7 +18,7 @@ import (
 type away struct {
 	window   string    // "5-hour" | "weekly" | "" — the limit it left for
 	resetsAt time.Time // when that window resets (zero = unknown)
-	since    time.Time // when it left (wall clock)
+	since    time.Time // when it left (clock())
 	sticky   bool      // a deliberate manual move: stays unless returnAfterManualMove
 }
 
@@ -60,60 +60,78 @@ func (c *chat) bindingWindow(a account.Account, line float64) (time.Time, string
 // hard-limited) — a move away from it then is a failover, not a whim.
 func (c *chat) homeOverLine() bool {
 	h := c.home()
-	if limitedRecently(c.mroot, h) {
+	if c.limitedFresh(h) {
 		return true
 	}
 	u, err := usageOf(h)
 	return err == nil && peak(u) >= c.line()
 }
 
-// noteMove updates the away record for a move about to happen (c.active is
-// still the account being left).
-func (c *chat) noteMove(m *move) {
+// leaving returns the away record for a move about to happen if it takes the
+// chat off its home account (nil otherwise). Call it when the move is decided —
+// before Claude is stopped — so a reset in the meantime can't make the chat
+// wait for the next window instead.
+func (c *chat) leaving(m *move) *away {
 	h := c.home()
+	if c.active.Slot != h.Slot || m.to.Slot == h.Slot {
+		return nil
+	}
+	at, label := c.bindingWindow(h, c.line())
+	return &away{window: label, resetsAt: at, since: clock(), sticky: m.manual && !c.homeOverLine()}
+}
+
+// arrived updates the away record once the move is done.
+func (c *chat) arrived(m *move, leave *away) {
 	switch {
-	case m.to.Slot == h.Slot:
+	case m.to.Slot == c.home().Slot:
 		c.away = nil // home again (automatically, or the user moved it back)
-	case c.active.Slot == h.Slot:
-		at, label := c.bindingWindow(h, c.line())
-		c.away = &away{window: label, resetsAt: at, since: time.Now(), sticky: m.manual && !c.homeOverLine()}
+	case leave != nil:
+		c.away = leave
 	}
 }
 
-// limitedSince: another hard limit on a was seen after t.
-func (c *chat) limitedSince(a account.Account, t time.Time) bool {
-	fi, err := os.Stat(limitedMarker(c.mroot, a))
-	return err == nil && fi.ModTime().After(t)
-}
-
-// checkReturn arms a chat that is away to go home once the limit it left for
-// has reset: the reset time has passed (plus a grace for clock skew), a fresh
-// reading shows home under the line, and home hasn't been refused again since
-// the chat left. The move itself happens at a safe point (turn end or the
-// next message), regardless of mode: returning only ever reduces use of the
-// fallback.
-func (c *chat) checkReturn(now time.Time) {
+// homeReady: the chat is away and its home account has room again — the
+// limit it left for has reset (plus a grace for clock skew; with no known reset,
+// it has been away at least limitedTTL), a reading taken after that reset shows
+// home under the line, and home hasn't refused a chat since its reset.
+// Checked when arming and again at the moment of the move.
+func (c *chat) homeReady(now time.Time) bool {
 	a := c.away
-	if a == nil || c.returning || c.o.Config.ReturnHome != "auto" || (a.sticky && !c.o.Config.ReturnAfterManualMove) {
-		return
+	if a == nil || c.o.Config.ReturnHome != "auto" || (a.sticky && !c.o.Config.ReturnAfterManualMove) {
+		return false
 	}
-	if time.Since(c.lastHomeCheck) < usagePollInterval {
+	freshAfter := a.resetsAt
+	if a.resetsAt.IsZero() {
+		if now.Before(a.since.Add(limitedTTL)) {
+			return false
+		}
+		freshAfter = a.since
+	} else if now.Before(a.resetsAt.Add(resetGrace)) {
+		return false
+	}
+	h := c.home()
+	if c.failed[h.Slot] || c.limitedFresh(h) {
+		return false
+	}
+	u, readAt, err := usageFresh(h)
+	return err == nil && readAt.After(freshAfter) && peak(u) < c.line()
+}
+
+// checkReturn arms a chat that is away to go home once homeReady (checked at
+// most once per usage poll). The move itself happens at a safe point (turn
+// end or the next message), regardless of mode: returning only ever reduces
+// use of the fallback.
+func (c *chat) checkReturn(now time.Time) {
+	if c.away == nil || c.returning || time.Since(c.lastHomeCheck) < usagePollInterval {
 		return
 	}
 	c.lastHomeCheck = time.Now()
-	if !a.resetsAt.IsZero() && now.Before(a.resetsAt.Add(resetGrace)) {
-		return
-	}
-	h := c.home()
-	if c.failed[h.Slot] || c.limitedSince(h, a.since) {
-		return
-	}
-	if u, err := usageOf(h); err != nil || peak(u) >= c.line() {
+	if !c.homeReady(now) {
 		return
 	}
 	c.returning = true
 	c.armedTo, c.armedLim = &c.o.Pool[0], 100
-	_ = os.WriteFile(filepath.Join(c.sigDir, hooks.ArmedFile), []byte(name(h)), 0o600)
+	_ = os.WriteFile(filepath.Join(c.sigDir, hooks.ArmedFile), []byte(name(c.home())), 0o600)
 }
 
 // returnText is the in-chat note for a return home.
