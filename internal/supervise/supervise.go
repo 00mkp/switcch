@@ -274,6 +274,11 @@ type chat struct {
 	triedModels map[string]bool
 	capped      map[int]time.Time // accounts where this chat ran out of models (chat-local)
 
+	// Return home (see home.go).
+	away          *away
+	returning     bool // armed to go home at the next safe point
+	lastHomeCheck time.Time
+
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
 	// unless the user sends a message after waitSince.
 	waitUntil time.Time
@@ -307,6 +312,7 @@ type move struct {
 	hard      bool   // caused by a hard limit (no target left ⇒ pool exhausted)
 	manual    bool   // the user asked for it ("switcch move")
 	model     string // same-account model fallback: relaunch with --model model
+	returning bool   // going back to the home account after its limit reset
 	fromModel string // …because this model hit its cap
 }
 
@@ -411,6 +417,9 @@ func (c *chat) disarm() {
 
 // retarget re-checks an armed target at switch time (its usage may have moved).
 func (c *chat) retarget() *account.Account {
+	if c.returning {
+		return &c.o.Pool[0]
+	}
 	tgt := c.next(c.armedLim)
 	if tgt == nil {
 		c.disarm()
@@ -458,11 +467,16 @@ func (c *chat) tick() *move {
 			notify("switcch", fmt.Sprintf("Can't move to %q: this chat can use %s.", s.Target, c.poolNames()))
 		}
 	}
+	// A chat away from home: arm it to go back once home's limit has reset.
+	c.checkReturn(now)
 	// 1. An intercepted prompt (chat was armed and the user sent a message).
 	if s, ok := take(c.sigDir, hooks.Intercept); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
 		lim := cmp.Or(c.armedLim, 100)
 		tgt := c.next(lim)
+		if c.returning {
+			tgt = &c.o.Pool[0]
+		}
 		if decide(hookEvent{kind: hooks.Intercept, hasTarget: tgt != nil, mode: cfg.Mode}) == switchWithPrompt {
 			m := &move{to: c.active, limit: lim, prompt: s.Prompt, hasPrompt: true}
 			if tgt != nil {
@@ -529,7 +543,7 @@ func (c *chat) tick() *move {
 		c.sid = cmp.Or(s.SessionID, c.sid)
 		c.hasConversation = true
 		c.idle = now
-		if c.armedTo != nil && auto && !c.backgroundWork() {
+		if c.armedTo != nil && (auto || c.returning) && !c.backgroundWork() {
 			if tgt := c.retarget(); tgt != nil {
 				return &move{to: *tgt, limit: c.armedLim}
 			}
@@ -583,7 +597,7 @@ func (c *chat) tick() *move {
 		}
 	}
 	// 5. Optional: move an armed chat that has sat idle long enough.
-	if c.armedTo != nil && auto && !busy && c.sid != "" && cfg.IdleMigrateMinutes > 0 &&
+	if c.armedTo != nil && (auto || c.returning) && !busy && c.sid != "" && cfg.IdleMigrateMinutes > 0 &&
 		now.Sub(c.idle) >= time.Duration(cfg.IdleMigrateMinutes)*time.Minute && !c.backgroundWork() {
 		if tgt := c.retarget(); tgt != nil {
 			return &move{to: *tgt, limit: c.armedLim}
@@ -630,6 +644,12 @@ func (c *chat) commit(m *move) ([]string, bool) {
 func (c *chat) message(m *move) string {
 	var msg string
 	switch {
+	case m.returning:
+		window := ""
+		if c.away != nil {
+			window = c.away.window
+		}
+		msg = returnText(m.to, window)
 	case m.manual:
 		msg = fmt.Sprintf("[switcch] Continuing on %s (moved from %s).", name(m.to), name(c.active))
 	case m.model != "":
@@ -686,6 +706,7 @@ func Run(ctx context.Context, o Options) error {
 	for {
 		clearMarkers(sigDir)
 		c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
+		c.returning = false
 		c.waitUntil = time.Time{}
 		cmd := command(claude, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -762,7 +783,15 @@ func Run(ctx context.Context, o Options) error {
 		if m.hasPrompt {
 			carried = m.prompt
 		}
+		if c.returning && m.to.Slot == c.home().Slot {
+			m.returning = true
+		}
 		msg := c.message(m)
+		if m.returning {
+			c.announceReturn(c.away)
+		}
+		c.noteMove(m)
+		c.returning = false
 		if m.to.Slot != c.active.Slot { // new account: its own model allowances
 			c.model, c.triedModels = "", map[string]bool{}
 		}

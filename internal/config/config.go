@@ -41,6 +41,13 @@ type Config struct {
 	// Notify: "all" (threshold heads-up + limits + moves), "limits" (no
 	// heads-up) or "off". Each is sent once per account and event.
 	Notify string `json:"notify"`
+	// ReturnHome: "auto" — a chat that moved off its home (launch) account
+	// returns once that account's limit has reset — or "off". Automatic even
+	// in advisory mode (returning only reduces use of the fallback).
+	ReturnHome string `json:"returnHome"`
+	// ReturnAfterManualMove: also return chats the user moved deliberately
+	// (a "switcch move" made while home still had room). Default false.
+	ReturnAfterManualMove bool `json:"returnAfterManualMove"`
 }
 
 // Defaults (decided with the user 2026-11-17).
@@ -54,6 +61,7 @@ func Defaults() Config {
 		ModelNotice:   "[switcch] {account} hit its {from} limit — continuing with {to}.",
 		ResumeMessage: "[switcch] The usage limit has reset — continue where you left off.",
 		Notify:        "all",
+		ReturnHome:    "auto",
 	}
 }
 
@@ -100,6 +108,7 @@ func Load() (Config, error) {
 		{"mode", c.Mode},
 		{"idleMigrateMinutes", strconv.Itoa(c.IdleMigrateMinutes)},
 		{"notify", c.Notify},
+		{"returnHome", c.ReturnHome},
 	}
 	for _, kv := range checks {
 		probe := c
@@ -131,6 +140,17 @@ func Validate(c *Config, key, value string) error {
 		c.Mode = value
 	case "notice":
 		c.Notice = value
+	case "returnHome":
+		if value != "auto" && value != "off" {
+			return fmt.Errorf("returnHome must be auto or off, got %q", value)
+		}
+		c.ReturnHome = value
+	case "returnAfterManualMove":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("returnAfterManualMove must be true or false, got %q", value)
+		}
+		c.ReturnAfterManualMove = b
 	case "notify":
 		if value != "all" && value != "limits" && value != "off" {
 			return fmt.Errorf("notify must be all, limits or off, got %q", value)
@@ -163,7 +183,7 @@ func Validate(c *Config, key, value string) error {
 		}
 		c.IdleMigrateMinutes = n
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, notice, idleMigrateMinutes, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, notice, idleMigrateMinutes, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
 	}
 	return nil
 }

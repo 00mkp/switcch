@@ -115,3 +115,19 @@ func TestNotifyConfig(t *testing.T) {
 		t.Fatal("notify not saved")
 	}
 }
+
+func TestReturnHomeConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if c, _ := Load(); c.ReturnHome != "auto" || c.ReturnAfterManualMove {
+		t.Fatalf("defaults: %q %v", c.ReturnHome, c.ReturnAfterManualMove)
+	}
+	if err := Set("returnHome", "sometimes"); err == nil {
+		t.Fatal("returnHome must be auto or off")
+	}
+	if err := Set("returnAfterManualMove", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := Load(); !c.ReturnAfterManualMove {
+		t.Fatal("not saved")
+	}
+}

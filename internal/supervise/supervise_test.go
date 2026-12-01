@@ -486,7 +486,7 @@ type step struct {
 func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[int]float64, steps []step) (launches []launchRec, polls int, notes []string, root string) {
 	t.Helper()
 	root = cmp.Or(scriptedRoot, t.TempDir())
-	logp := fakeSeams(t, fake{act: "block"}, "FAKE_WAIT=700ms")
+	logp := fakeSeams(t, fake{act: cmp.Or(scriptedAct, "block")}, "FAKE_WAIT=700ms")
 	o1, o2, o3 := usagePollInterval, send, clock
 	t.Cleanup(func() { usagePollInterval, send, clock = o1, o2, o3 })
 	if scriptedChildren != nil {
@@ -546,6 +546,7 @@ var (
 	scriptedUsage    func(account.Account) (usage.Usage, error)
 	scriptedRoot     string // share one runtime dir between scripted runs ("" = fresh)
 	testRecord       func(session.Session)
+	scriptedAct      string    // fake claude behaviour ("" = block on the first launch only)
 	scriptedIDs      []string  // notification ids sent in the last scripted run(s)
 	scriptStart      time.Time // the scripted run's fake-clock origin
 )
