@@ -555,7 +555,18 @@ func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[
 			}
 		}
 	}()
-	err := Run(context.Background(), Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root, Reload: scriptedReload})
+	opts := Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root, Reload: scriptedReload, Exe: scriptedExe, Version: "v-test"}
+	err := Run(context.Background(), opts)
+	// A hot upgrade: what the new binary does after exec — adopt the chat.
+	for {
+		var h *Handoff
+		if !errors.As(err, &h) {
+			break
+		}
+		scriptedHandoffs.Add(1)
+		opts.Adopt = h.State
+		err = Run(context.Background(), opts)
+	}
 	stepsStopped.Store(true)
 	stepsDone.Wait()
 	if err != nil {
@@ -581,6 +592,8 @@ var (
 	scriptedReadAt   func(account.Account) time.Time // when the (cached) reading was taken
 	scriptedIDs      []string                        // notification ids sent in the last scripted run(s)
 	scriptStart      time.Time                       // the scripted run's fake-clock origin
+	scriptedExe      string                          // the "installed switcch" (hot upgrade); "" = off
+	scriptedHandoffs atomic.Int32                    // hot upgrades in the current scripted run
 )
 
 func busy(dir string) { _ = os.WriteFile(filepath.Join(dir, hooks.BusyFile), nil, 0o600) }

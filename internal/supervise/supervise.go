@@ -42,6 +42,10 @@ type Options struct {
 	// Reload returns current settings and pool when either changed since the
 	// last call (changed=false: nothing to do). Nil: settings are fixed.
 	Reload func() (cfg config.Config, pool []account.Account, changed bool, err error)
+	// Exe is the installed switcch (hot upgrade: a new binary there takes over
+	// running chats; "" = off). Adopt is the state a previous switcch handed
+	// over (exec'd into this one); Version is this switcch's version.
+	Exe, Adopt, Version string
 }
 
 // ExitError carries Claude's exit status when it ended on its own, non-zero.
@@ -304,12 +308,12 @@ func exitErr(err error) error {
 	return err
 }
 
-func stopChild(cmd *exec.Cmd, exited <-chan error) {
-	_ = cmd.Process.Signal(syscall.SIGTERM)
+func stopChild(p *os.Process, exited <-chan error) {
+	_ = p.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:
 	case <-time.After(killGrace):
-		_ = cmd.Process.Kill()
+		_ = p.Kill()
 		<-exited
 	}
 }
@@ -365,6 +369,14 @@ type chat struct {
 	idle     time.Time        // when the chat last became idle (clock())
 	lastPoll time.Time
 	baseline map[int]bool // Claude's child processes when a turn first started (MCP servers)
+
+	carried string    // user message(s) handed to the current Claude via argv
+	movedAt time.Time // when the current Claude was started by a move
+
+	// Hot upgrade (see handoff.go).
+	exeID            os.FileInfo // the installed switcch this supervisor runs as
+	skipExe          os.FileInfo // an installed switcch that can't take over
+	lastUpgradeCheck time.Time
 }
 
 // move is a decided switch; to is provisional until commit prepares it.
@@ -797,11 +809,25 @@ func Run(ctx context.Context, o Options) error {
 	if len(o.Pool) == 0 {
 		return errors.New("supervise: empty account pool")
 	}
-	sigDir, root, err := signalDir(o.RuntimeDir)
-	if err != nil {
+	var adopt *state
+	var sigDir, root string
+	var err error
+	if o.Adopt != "" { // a previous switcch handed this chat over (hot upgrade)
+		st, err := readState(o.Adopt)
+		if err != nil {
+			return fmt.Errorf("switcch: couldn't take over this chat after an upgrade: %w", err)
+		}
+		adopt, sigDir, root = &st, st.SigDir, st.Root
+		_ = os.Remove(o.Adopt)
+	} else if sigDir, root, err = signalDir(o.RuntimeDir); err != nil {
 		return err
 	}
-	defer os.RemoveAll(sigDir)
+	handedOver := false // the signal dir lives on in the new switcch
+	defer func() {
+		if !handedOver {
+			os.RemoveAll(sigDir)
+		}
+	}()
 	claude, err := claudePath()
 	if err != nil {
 		return fmt.Errorf("claude not found in PATH: %w", err)
@@ -823,30 +849,48 @@ func Run(ctx context.Context, o Options) error {
 	c := &chat{o: o, sigDir: sigDir, mroot: markerRoot(root), claude: claude, active: o.Pool[0],
 		sid: resumeID(o.ClaudeArgs), hasConversation: resumeID(o.ClaudeArgs) != "" || slices.Contains(o.ClaudeArgs, "--continue") || slices.Contains(o.ClaudeArgs, "-c"), failed: map[int]bool{}, triedModels: map[string]bool{}, capped: map[int]time.Time{}, started: time.Now()}
 	c.cwd, _ = os.Getwd()
-	_, env, err := prepare(c.active)
-	if err != nil {
+	if o.Exe != "" {
+		c.exeID, _ = os.Stat(o.Exe)
+	}
+	var env []string // the next Claude's environment (set by every launch)
+	if adopt != nil {
+		if err := c.restore(*adopt); err != nil {
+			return err
+		}
+	} else if _, env, err = prepare(c.active); err != nil {
 		return err
 	}
 	args := o.ClaudeArgs
-	var carried string // user message(s) handed to the current Claude via argv
-	var movedAt time.Time
 	for {
-		clearMarkers(sigDir)
-		c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
-		c.returning, c.announcedOver = false, false
-		c.waitUntil = time.Time{}
-		cmd := command(claude, args...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		cmd.Env = childEnv(env, sigDir)
-		if err := cmd.Start(); err != nil {
-			return err
+		var proc *os.Process
+		var exited <-chan error
+		if adopt != nil { // Claude is already running: watch it, don't start one
+			adopt = nil
+			proc, _ = os.FindProcess(c.pid)
+			exited = adoptWait(c.pid)
+			_ = os.WriteFile(filepath.Join(sigDir, hooks.CapsFile), []byte(hooks.CapIntercepts+"\n"), 0o600)
+			c.writeLabel()
+			c.record()
+			c.announceUpgrade()
+		} else {
+			clearMarkers(sigDir)
+			c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
+			c.returning, c.announcedOver = false, false
+			c.waitUntil = time.Time{}
+			cmd := command(claude, args...)
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			cmd.Env = childEnv(env, sigDir)
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			proc, c.pid = cmd.Process, cmd.Process.Pid
+			_ = os.WriteFile(filepath.Join(sigDir, hooks.ChildPIDFile), []byte(strconv.Itoa(c.pid)), 0o600)
+			c.writeLabel()
+			c.record()
+			ch := make(chan error, 1)
+			go func() { ch <- cmd.Wait() }()
+			exited = ch
 		}
-		c.pid = cmd.Process.Pid
-		_ = os.WriteFile(filepath.Join(sigDir, hooks.ChildPIDFile), []byte(strconv.Itoa(c.pid)), 0o600)
-		c.writeLabel()
-		c.record()
-		exited := make(chan error, 1)
-		go func() { exited <- cmd.Wait() }()
 
 		var m *move
 		var nextEnv []string
@@ -855,13 +899,13 @@ func Run(ctx context.Context, o Options) error {
 			case err := <-exited:
 				captureBack(c.active)
 				e := exitErr(err)
-				if e != nil && carried != "" && time.Since(movedAt) < earlyExit {
-					fmt.Fprintf(stderr, "\nswitcch: Claude exited right after this chat moved to %s, so your message may not have been sent. Here it is:\n\n%s\n\n", name(c.active), carried)
+				if e != nil && c.carried != "" && time.Since(c.movedAt) < earlyExit {
+					fmt.Fprintf(stderr, "\nswitcch: Claude exited right after this chat moved to %s, so your message may not have been sent. Here it is:\n\n%s\n\n", name(c.active), c.carried)
 				}
 				printHeld(sigDir)
 				return e
 			case s := <-term:
-				_ = cmd.Process.Signal(s)
+				_ = proc.Signal(s)
 				<-exited
 				captureBack(c.active)
 				printHeld(sigDir)
@@ -870,13 +914,24 @@ func Run(ctx context.Context, o Options) error {
 				}
 				return nil
 			case <-ctx.Done():
-				stopChild(cmd, exited)
+				stopChild(proc, exited)
 				captureBack(c.active)
 				return ctx.Err()
 			case <-time.After(pollInterval):
 				mv := c.tick()
 				c.record()
 				if mv == nil {
+					// A new switcch is installed: hand this chat over at a quiet
+					// moment (no turn running). Claude keeps running.
+					if !exists(filepath.Join(sigDir, hooks.BusyFile)) {
+						if exe, ok := c.upgradeReady(); ok {
+							if h, err := c.handoff(exe); err == nil {
+								handedOver = true
+								handedOff.Store(c.pid, exited)
+								return h
+							}
+						}
+					}
 					continue
 				}
 				if e, ok := c.commit(mv); ok {
@@ -907,7 +962,7 @@ func Run(ctx context.Context, o Options) error {
 			win, _ := c.bindingWindow(c.active, m.limit)
 			c.announceMove(c.active, m.to, win)
 		}
-		stopChild(cmd, exited)
+		stopChild(proc, exited)
 		if s, ok := takeIntercept(sigDir); ok {
 			c.sid = cmp.Or(s.SessionID, c.sid)
 			if m.hasPrompt {
@@ -929,9 +984,9 @@ func Run(ctx context.Context, o Options) error {
 			c.unhold()
 		}
 		captureBack(c.active)
-		carried, movedAt = "", time.Now()
+		c.carried, c.movedAt = "", time.Now()
 		if m.hasPrompt {
-			carried = m.prompt
+			c.carried = m.prompt
 		}
 		msg := c.message(m)
 		if m.returning {
