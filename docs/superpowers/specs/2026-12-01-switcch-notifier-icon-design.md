@@ -1,5 +1,7 @@
 # switcch notifier icon — design (approved 2026-12-01)
 
+**Status:** shipped in v0.1.4.
+
 **Intent:** switcch's notifications should carry a recognisable switcch icon instead of the blank default. The user wants it in place before restarting chats on v0.1.3+.
 
 **Look (user's choice, option B of four rendered options):** a rotary selector — an orange dial (gradient #FF9E38 → #F56B0D) with a dark pointer turned toward the right of two position marks (right mark orange, left mark dim white), on a dark rounded square (gradient #2B2B30 → #0F0F12, macOS icon grid: 824/1024 tile, corner radius 185, soft drop shadow, faint 8% white edge). Orange-on-dark like the user's other apps. Must read at notification size (32–64 px).

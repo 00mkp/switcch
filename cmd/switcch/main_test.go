@@ -3,12 +3,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/00mkp/switcch/internal/supervise"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -608,5 +611,44 @@ func TestInChatCommandsFromShell(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "message") {
 			t.Fatalf("%s from a shell: %v", w, err)
 		}
+	}
+}
+
+func TestRunSupervisedExecsOnHandoff(t *testing.T) {
+	o1, o2 := superviseRun, execve
+	t.Cleanup(func() { superviseRun, execve = o1, o2 })
+	var adopts []string
+	superviseRun = func(_ context.Context, o supervise.Options) error {
+		adopts = append(adopts, o.Adopt)
+		if len(adopts) == 1 {
+			return &supervise.Handoff{Exe: "/new/switcch", State: "/sig/handoff.json"}
+		}
+		return nil
+	}
+	var gotExe string
+	var gotArgv, gotEnv []string
+	execve = func(exe string, argv, env []string) error {
+		gotExe, gotArgv, gotEnv = exe, argv, env
+		return errors.New("exec failed") // → the old binary adopts in-process
+	}
+	if err := runSupervised(supervise.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotExe != "/new/switcch" || gotArgv[0] != "/new/switcch" || !slices.Equal(gotArgv[1:], os.Args[1:]) {
+		t.Fatalf("exec the new switcch with the same arguments: %q %q", gotExe, gotArgv)
+	}
+	if !slices.Contains(gotEnv, "SWITCCH_ADOPT=/sig/handoff.json") {
+		t.Fatal("the new switcch is told where the state is")
+	}
+	if len(adopts) != 2 || adopts[0] != "" || adopts[1] != "/sig/handoff.json" {
+		t.Fatalf("exec failure: this process adopts the chat itself: %q", adopts)
+	}
+}
+
+func TestTakeEnvRemovesIt(t *testing.T) {
+	env := map[string]string{"SWITCCH_ADOPT": "/s"}
+	v := takeEnv("SWITCCH_ADOPT", func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil })
+	if v != "/s" || env["SWITCCH_ADOPT"] != "" {
+		t.Fatalf("read once and removed (never passed on to Claude): %q %v", v, env)
 	}
 }

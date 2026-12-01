@@ -1,5 +1,7 @@
 # switcch: live settings + account in the status line — design (approved 2026-12-01)
 
+**Status:** shipped in v0.1.5. After review: a slow status-line script is killed with everything it started (3 s); a status line that's already `switcch statusline`, or isn't a command object, is left alone.
+
 **Intent:** the user runs 20+ switcch chats and doesn't want to restart them all to change a setting; and wants to see which account each chat is on, without editing Claude Code config by hand.
 
 ## 1. Live settings for running chats

@@ -1,7 +1,7 @@
 # Design — `switcch`: a per-session Claude account pooler
 
-**Status:** Draft for review. Not approved. No code until the human approves this document.
-**Author:** Claude (with Maks)
+**Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.7. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
+**Author:** Claude (with the author)
 **Date:** 2026-11-04
 **Name:** `switcch` — "switch" with Claude Code's `cc` inside.
 
@@ -11,7 +11,7 @@
 
 **This is a general, installable open-source tool — not bespoke software for one setup.** Anyone with more than one Claude subscription (a personal plan + a work/team seat, two orgs, etc.) can install it, register their own accounts, define their own pools, and get the same behavior. Nothing about specific accounts, directories, or the words "personal"/"work" is hardcoded — those are just how the motivating user happens to configure it. The design below must stay general; the scenario that follows is its test case, not its scope.
 
-**Motivating example (the design's test case):** Maks runs 20+ concurrent Claude Code sessions across unrelated contexts (work, school, academic research, personal). Today they all draw on a single personal Max 20x account, so he routinely hits usage limits and has to ration or spill work to other providers. He now has a second Claude account — a work **Premier/Team seat** with its own usage — and wants to use that extra usage **for work only**, while keeping one identical config/tool/connector surface and never thinking about account management.
+**Motivating example (the design's test case):** the author runs 20+ concurrent Claude Code sessions across unrelated contexts (work, school, academic research, personal). Today they all draw on a single personal Max 20x account, so they routinely hit usage limits and has to ration or spill work to other providers. He now has a second Claude account — a work **Premier/Team seat** with its own usage — and wants to use that extra usage **for work only**, while keeping one identical config/tool/connector surface and never thinking about account management.
 
 The hard part is a combination no existing tool delivers: **many simultaneously-running sessions, each pinned to a specific account or pool, with seamless mid-conversation failover for the ones that are allowed to switch — and an absolute guarantee that personal/academic sessions never touch the work seat or come under work-org management.**
 
@@ -145,3 +145,14 @@ No library, no provider knowledge, no router logic inside switcch. The counterpa
 - Status-view data model and (if chosen) the menu-bar implementation.
 - Test strategy (incl. a "remember a number, hit the limit, confirm context survives the switch" end-to-end check).
 - Packaging/release in the user's house style (README voice, LICENSE, PR flow, spec committed first).
+
+## 10. What changed since this design (as shipped, through v0.1.7)
+
+- **§5.3 notices:** a one-line note in the conversation itself (`[switcch] …`) plus macOS notifications from a small "switcch" notifier app — one per account and event, not per chat (`notify all|limits|off`).
+- **§5.3 model-cap fallback:** shipped, default `sonnet`; `modelFallback ""` turns it off.
+- **§5.4 status view:** `switcch list` (CLI) plus the chat's account in Claude Code's own status line (v0.1.5). No menu-bar app.
+- **§5.6 exhaustion:** opt-in `waitForReset` shipped; it never resumes into an account's reserve (v0.1.6).
+- **§5.7 reserve — reversed:** v0.1.6 adds per-account limits (`switcch limit`). A chat with nowhere to go holds at its account's limit (messages kept, sent at the reset), and `switcch use-reserve` in a chat spends the reserve for that chat only. Failover never moves a chat onto an account past its limit.
+- **§5.8 overlays:** not built. Per-account settings remain a backlog item; folder-level `.claude/settings.json` covers it today.
+- **§5.2 folder rules:** not built (post-v1, as planned).
+- **Not in this design, added later:** chats return to their home account after its reset (v0.1.3); `switcch move` typed in a chat (v0.1.3); MCP servers, folder trust and preferences carried into every account (v0.1.1–v0.1.2); settings picked up by running chats (v0.1.5); hot upgrade — running chats switch to a newly installed switcch without restarting Claude (v0.1.7).

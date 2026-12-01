@@ -1,5 +1,7 @@
 # switcch: per-account limits and a usage reserve — design (approved 2026-12-01)
 
+**Status:** shipped in v0.1.6. After review: the status line shows `(at limit)`; only accounts with their own limit hold; wait-for-reset never resumes into a reserve; a hold lifted with nothing held arms the chat (it moves at your next message) instead of starting a turn; in advisory mode a held chat isn't moved automatically; quitting while held prints the held messages.
+
 **Intent (user):** work chats should leave work at 95%; personal has no fallback, so personal chats should *stop* at 90% to keep a reserve "in case I need it". Overflow from work must never eat that reserve either.
 
 ## Behaviour

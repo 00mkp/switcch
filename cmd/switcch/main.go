@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -647,10 +648,58 @@ func run(args []string) error {
 				fmt.Fprintf(os.Stderr, "switcch: warning: could not install hooks (%v) — this chat runs without automatic failover\n", err)
 			}
 		}
-		err = supervise.Run(context.Background(), supervise.Options{Pool: pool, Config: cfg, ClaudeArgs: cmd.claudeArgs, Reload: makeReload(cmd, a)})
-		return friendlyLaunchError(cmd.ref, err)
+		o := supervise.Options{Pool: pool, Config: cfg, ClaudeArgs: cmd.claudeArgs, Reload: makeReload(cmd, a),
+			Adopt: adoptState, Version: currentVersion()}
+		if _, exe, err := hookPaths(); err == nil {
+			o.Exe = exe // the installed switcch: a new one there takes this chat over
+		}
+		return friendlyLaunchError(cmd.ref, runSupervised(o))
 	}
 	return nil
+}
+
+// adoptState is the state a previous switcch handed over when it exec'd into
+// this one (hot upgrade). Taken out of the environment at start, so Claude and
+// anything it runs never inherit it.
+var adoptState = takeEnv("SWITCCH_ADOPT", os.Getenv, os.Unsetenv)
+
+func takeEnv(k string, getenv func(string) string, unsetenv func(string) error) string {
+	v := getenv(k)
+	if v != "" {
+		_ = unsetenv(k)
+	}
+	return v
+}
+
+// Seams for the hot upgrade.
+var (
+	superviseRun = supervise.Run
+	execve       = syscall.Exec
+)
+
+// runSupervised runs the chat; when a newly installed switcch should take it
+// over, it execs that binary with the same arguments (same PID, so Claude stays
+// its child) — or, if exec fails, carries on here with the same state.
+func runSupervised(o supervise.Options) error {
+	for {
+		err := superviseRun(context.Background(), o)
+		var h *supervise.Handoff
+		if !errors.As(err, &h) {
+			return err
+		}
+		// Ctrl-C in the instant between exec and the new switcch catching it
+		// again must not kill the supervisor.
+		signal.Ignore(os.Interrupt, syscall.SIGQUIT)
+		env := append(os.Environ(), "SWITCCH_ADOPT="+h.State)
+		_ = execve(h.Exe, append([]string{h.Exe}, os.Args[1:]...), env)
+		signal.Reset(os.Interrupt, syscall.SIGQUIT)
+		o.Adopt = h.State // exec failed: adopt in this process
+	}
+}
+
+func currentVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return versionString(info, version)
 }
 
 // makeReload lets a running chat pick up settings and fallback-list changes:
@@ -786,6 +835,12 @@ func main() {
 		}
 		in, _ := io.ReadAll(os.Stdin)
 		fmt.Print(runStatusLine(in, wrapped, os.Getenv))
+		return
+	}
+	// Hot upgrade: a running chat's switcch asks the newly installed one which
+	// saved state it can take over.
+	if len(os.Args) == 2 && os.Args[1] == "__handoff-schema" {
+		fmt.Println(supervise.StateSchema)
 		return
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "__hook" {

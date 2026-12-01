@@ -1,5 +1,7 @@
 # switcch: hot upgrade + no lost intercepted messages — design (approved 2026-12-01)
 
+**Status:** shipped in v0.1.7.
+
 **Intent (user):** move every chat onto switcch once; from then on, switcch upgrades (and settings) reach running chats without closing them, so work continues while other chats run.
 
 ## Hot upgrade

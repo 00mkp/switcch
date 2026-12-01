@@ -1,0 +1,33 @@
+# Changelog
+
+What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
+
+## v0.1.7 — upgrades without restarting chats
+- **Hot upgrade.** After `go install …@latest && switcch setup`, every running switcch chat switches to the new switcch at its next quiet moment (no turn running). Claude keeps running and the conversation is untouched; the account, return-home, hold and held messages, reserve and wait-for-reset state all carry over. A new switcch that can't take a chat over leaves it running (one notification: restart it to update). Works from v0.1.7 on: chats started on older versions need one restart.
+- **No lost messages while a chat moves.** Several messages typed while a chat is about to move are all carried, in order (before, the last replaced the others).
+
+## v0.1.6 — per-account limits and a reserve
+- `switcch limit <account> <1-100>|--clear`: chats leave an account at its own limit, and switcch never moves a chat onto an account past its limit.
+- **The reserve:** a chat on an account at its limit with nowhere to go holds — the running turn finishes, new messages are held (kept, in order) and sent when the account resets or another account has room. `switcch use-reserve`, typed in a chat, lets that chat use the reserve until the reset.
+- `switcch move` / `use-reserve` typed in a shell explain they belong in the chat.
+
+## v0.1.5 — live settings, account in the status line
+- Running chats pick up `switcch config` and `switcch fallback` changes within about a minute.
+- `switcch setup` wraps your Claude Code status line so switcch chats show their account (`work · …`, `personal (from work) · …`).
+
+## v0.1.4 — notification icon
+- An orange rotary-selector icon for switcch's notifications, drawn at setup.
+
+## v0.1.3 — return home, `switcch move`, real notifications
+- Chats return to their home account after its limit resets (`returnHome`, `returnAfterManualMove`).
+- `switcch move [account]`, typed in a chat, moves it now.
+- One notification per account and event; a real "switcch" notifier app (`notify all|limits|off`, `switcch notify test`).
+
+## v0.1.2 — everything carries into every account
+- Task lists, agent teams and `/rewind` checkpoints are shared, so a moved chat keeps them; Claude Code preferences from `~/.claude.json` carry over.
+
+## v0.1.1 — the same MCP setup everywhere
+- MCP servers, per-folder MCP choices and folder trust are copied into every account; `settings.local.json` is shared; `switcch mcp` compares accounts.
+
+## v0.1.0 — first release
+- Per-chat accounts sharing one `~/.claude`; same-conversation failover (`switcch fallback`); model-cap fallback; opt-in wait-for-reset; `switcch list`, `status --json`, `eventCommand`.
