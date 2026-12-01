@@ -38,6 +38,9 @@ type Config struct {
 	ModelNotice string `json:"modelNotice"`
 	// ResumeMessage is sent when a waiting chat resumes after a reset.
 	ResumeMessage string `json:"resumeMessage"`
+	// Notify: "all" (threshold heads-up + limits + moves), "limits" (no
+	// heads-up) or "off". Each is sent once per account and event.
+	Notify string `json:"notify"`
 }
 
 // Defaults (decided with the user 2026-11-17).
@@ -50,6 +53,7 @@ func Defaults() Config {
 		ModelFallback: []string{"sonnet"},
 		ModelNotice:   "[switcch] {account} hit its {from} limit — continuing with {to}.",
 		ResumeMessage: "[switcch] The usage limit has reset — continue where you left off.",
+		Notify:        "all",
 	}
 }
 
@@ -95,6 +99,7 @@ func Load() (Config, error) {
 		{"threshold", strconv.FormatFloat(c.Threshold, 'f', -1, 64)},
 		{"mode", c.Mode},
 		{"idleMigrateMinutes", strconv.Itoa(c.IdleMigrateMinutes)},
+		{"notify", c.Notify},
 	}
 	for _, kv := range checks {
 		probe := c
@@ -126,6 +131,11 @@ func Validate(c *Config, key, value string) error {
 		c.Mode = value
 	case "notice":
 		c.Notice = value
+	case "notify":
+		if value != "all" && value != "limits" && value != "off" {
+			return fmt.Errorf("notify must be all, limits or off, got %q", value)
+		}
+		c.Notify = value
 	case "eventCommand":
 		c.EventCommand = value
 	case "waitForReset":
@@ -153,7 +163,7 @@ func Validate(c *Config, key, value string) error {
 		}
 		c.IdleMigrateMinutes = n
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, notice, idleMigrateMinutes, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, notice, idleMigrateMinutes, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify)", key)
 	}
 	return nil
 }

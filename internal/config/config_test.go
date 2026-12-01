@@ -99,3 +99,19 @@ func TestSetNewKeys(t *testing.T) {
 		t.Fatal("waitForReset must be true or false")
 	}
 }
+
+func TestNotifyConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if c, _ := Load(); c.Notify != "all" {
+		t.Fatalf("default notify = %q", c.Notify)
+	}
+	if err := Set("notify", "some"); err == nil {
+		t.Fatal("notify must be all, limits or off")
+	}
+	if err := Set("notify", "limits"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := Load(); c.Notify != "limits" {
+		t.Fatal("notify not saved")
+	}
+}

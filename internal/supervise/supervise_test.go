@@ -262,9 +262,19 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 	t.Helper()
 	logp := filepath.Join(t.TempDir(), "launches.jsonl")
 	o1, o2, o3, o4, o5, o6, o7, o8, o9 := prepare, usageOf, captureBack, command, claudePath, pollInterval, claudeHelp, stderr, childrenOf
+	o10, o11 := recordSession, chatsOn
 	t.Cleanup(func() {
 		prepare, usageOf, captureBack, command, claudePath, pollInterval, claudeHelp, stderr, childrenOf = o1, o2, o3, o4, o5, o6, o7, o8, o9
+		recordSession, chatsOn = o10, o11
 	})
+	// Never touch the real registry; a test may watch the records via testRecord.
+	recordSession = func(x session.Session) error {
+		if testRecord != nil {
+			testRecord(x)
+		}
+		return nil
+	}
+	chatsOn = func(int) int { return 1 }
 	prepare = func(a account.Account) (string, []string, error) {
 		if f.prepareFail[a.Alias] {
 			return "", nil, errors.New("invalid_grant")
@@ -294,9 +304,9 @@ func runFakeErr(t *testing.T, f fake) ([]launchRec, string, error) {
 	logp := fakeSeams(t, f, "FAKE_WAIT=300ms")
 	var errBuf strings.Builder
 	stderr = &errBuf
-	on := notify
-	t.Cleanup(func() { notify = on })
-	notify = func(_, msg string) { errBuf.WriteString("[notify] " + msg + "\n") }
+	on := send
+	t.Cleanup(func() { send = on })
+	send = func(_, msg, _, _ string) { errBuf.WriteString("[notify] " + msg + "\n") }
 	cfg := config.Defaults()
 	if f.mode != "" {
 		cfg.Mode = f.mode
@@ -475,10 +485,10 @@ type step struct {
 
 func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[int]float64, steps []step) (launches []launchRec, polls int, notes []string, root string) {
 	t.Helper()
-	root = t.TempDir()
+	root = cmp.Or(scriptedRoot, t.TempDir())
 	logp := fakeSeams(t, fake{act: "block"}, "FAKE_WAIT=700ms")
-	o1, o2, o3 := usagePollInterval, notify, clock
-	t.Cleanup(func() { usagePollInterval, notify, clock = o1, o2, o3 })
+	o1, o2, o3 := usagePollInterval, send, clock
+	t.Cleanup(func() { usagePollInterval, send, clock = o1, o2, o3 })
 	if scriptedChildren != nil {
 		childrenOf = scriptedChildren
 	}
@@ -493,7 +503,13 @@ func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[
 	}
 	pollInterval = 5 * time.Millisecond
 	usagePollInterval = 20 * time.Millisecond
-	notify = func(title, msg string) { notes = append(notes, msg) }
+	var notesMu sync.Mutex
+	send = func(_, msg, id, _ string) {
+		notesMu.Lock()
+		notes = append(notes, msg)
+		scriptedIDs = append(scriptedIDs, id)
+		notesMu.Unlock()
+	}
 	// A fake clock that runs 1000x fast so idle minutes elapse in milliseconds.
 	start := time.Now()
 	scriptStart = start
@@ -528,6 +544,9 @@ var (
 	scriptedArgs     []string
 	scriptedChildren func(int) []int
 	scriptedUsage    func(account.Account) (usage.Usage, error)
+	scriptedRoot     string // share one runtime dir between scripted runs ("" = fresh)
+	testRecord       func(session.Session)
+	scriptedIDs      []string  // notification ids sent in the last scripted run(s)
 	scriptStart      time.Time // the scripted run's fake-clock origin
 )
 
@@ -699,9 +718,8 @@ func TestExitErrSignal(t *testing.T) {
 func TestSupervisorRecordsSession(t *testing.T) {
 	var mu sync.Mutex
 	var recs []session.Session
-	o := recordSession
-	t.Cleanup(func() { recordSession = o })
-	recordSession = func(s session.Session) error { mu.Lock(); recs = append(recs, s); mu.Unlock(); return nil }
+	testRecord = func(s session.Session) { mu.Lock(); recs = append(recs, s); mu.Unlock() }
+	t.Cleanup(func() { testRecord = nil })
 	if _, _, err := runFakeErr(t, fake{act: "ratelimit", pool: []account.Account{work, personal}}); err != nil {
 		t.Fatal(err)
 	}
@@ -869,7 +887,7 @@ func TestWaitForResetIgnoresPastReset(t *testing.T) {
 	if len(l) != 1 {
 		t.Fatalf("a past reset must not trigger a resume, got %d launches", len(l))
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "no reset time known") {
+	if w := waitNotes(notes); len(w) != 1 || !strings.Contains(w[0], "no reset time known") {
 		t.Fatalf("notes = %q", notes)
 	}
 }
@@ -901,8 +919,8 @@ func TestWaitForResetResumes(t *testing.T) {
 	if _, msg, ok := resumeOf(l[1].Args); !ok || msg != c.ResumeMessage {
 		t.Fatalf("resume message = %q", l[1].Args)
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "work") {
-		t.Fatalf("want one notification naming work, got %q", notes)
+	if w := waitNotes(notes); len(w) != 1 || !strings.Contains(w[0], "work") {
+		t.Fatalf("want one wait notification naming work, got %q", notes)
 	}
 }
 
@@ -920,8 +938,8 @@ func TestWaitForResetCancelledByUser(t *testing.T) {
 func TestWaitForResetOffByDefault(t *testing.T) {
 	dryUntil(t)
 	l, _, notes, _ := scripted(t, proactive(), []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
-	if len(l) != 1 || len(notes) != 0 {
-		t.Fatalf("default: no wait, no notification; got %d launches, notes %q", len(l), notes)
+	if len(l) != 1 || len(waitNotes(notes)) != 0 {
+		t.Fatalf("default: no wait, no wait notification; got %d launches, notes %q", len(l), notes)
 	}
 }
 
@@ -1016,4 +1034,107 @@ func TestMoveCommandInAnEmptyChatDoesNothing(t *testing.T) {
 	if err != nil || len(l) != 1 || !strings.Contains(out, "nothing to move") {
 		t.Fatalf("an empty chat must not be moved: err=%v launches=%d out=%q", err, len(l), out)
 	}
+}
+
+// ---- notification rework: one per account and event ----
+
+func advisory() config.Config { c := proactive(); c.Mode = "advisory"; return c }
+
+func TestOneNoticePerAccountAcrossChats(t *testing.T) {
+	scriptedRoot = t.TempDir()
+	t.Cleanup(func() { scriptedRoot = "" })
+	_, _, a, _ := scripted(t, advisory(), []account.Account{work, personal}, map[int]float64{1: 91}, nil)
+	_, _, b, _ := scripted(t, advisory(), []account.Account{work, personal}, map[int]float64{1: 91}, nil)
+	if len(a)+len(b) != 1 {
+		t.Fatalf("two chats on work at 91%%: want ONE heads-up in total, got %q + %q", a, b)
+	}
+	if !strings.Contains(a[0], "work is at 91%") || !strings.Contains(a[0], "switcch move") || !strings.Contains(a[0], "personal") {
+		t.Fatalf("heads-up copy = %q", a[0])
+	}
+}
+
+func TestLimitNoticeAfterHeadsUp(t *testing.T) {
+	scriptedRoot = t.TempDir()
+	t.Cleanup(func() { scriptedRoot = "" })
+	_, _, a, _ := scripted(t, advisory(), []account.Account{work, personal}, map[int]float64{1: 91}, []step{{60 * time.Millisecond, hardLimit}})
+	_, _, b, _ := scripted(t, advisory(), []account.Account{work, personal}, map[int]float64{1: 91}, []step{{60 * time.Millisecond, hardLimit}})
+	if len(a) != 2 || len(b) != 0 {
+		t.Fatalf("heads-up + limit once across both chats: got %q then %q", a, b)
+	}
+	if !strings.Contains(a[1], "work hit its usage limit") || !strings.Contains(a[1], "switcch move") {
+		t.Fatalf("limit copy = %q", a[1])
+	}
+}
+
+func TestNotifySetting(t *testing.T) {
+	c := advisory()
+	c.Notify = "limits"
+	_, _, notes, _ := scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 91}, []step{{60 * time.Millisecond, hardLimit}})
+	if len(notes) != 1 || !strings.Contains(notes[0], "hit its usage limit") {
+		t.Fatalf("notify=limits: only the limit notice, got %q", notes)
+	}
+	c.Notify = "off"
+	_, _, notes, _ = scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 91}, []step{{60 * time.Millisecond, hardLimit}})
+	if len(notes) != 0 {
+		t.Fatalf("notify=off: nothing, got %q", notes)
+	}
+}
+
+func TestMovesCollapse(t *testing.T) {
+	root := t.TempDir()
+	var bodies, ids []string
+	for i := 0; i < 2; i++ {
+		_, out, err := runFakeErr(t, fake{act: "ratelimit", pool: []account.Account{work, personal}, root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "[notify] ") {
+				bodies = append(bodies, strings.TrimPrefix(l, "[notify] "))
+			}
+		}
+	}
+	_ = ids
+	if len(bodies) != 2 || bodies[0] != "1 chat moved from work to personal." || bodies[1] != "2 chats moved from work to personal." {
+		t.Fatalf("moves must count up in one notification: %q", bodies)
+	}
+}
+
+func TestMovesCollapseUseOneID(t *testing.T) {
+	scriptedRoot = t.TempDir()
+	scriptedIDs = nil
+	t.Cleanup(func() { scriptedRoot, scriptedIDs = "", nil })
+	c := proactive()
+	c.Trigger = "reactive"
+	for i := 0; i < 2; i++ {
+		scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
+	}
+	var ids []string
+	for _, id := range scriptedIDs {
+		if strings.HasPrefix(id, "moved:") {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != 2 || ids[0] != ids[1] {
+		t.Fatalf("both move notices must share one id (replace in place): %q", scriptedIDs)
+	}
+}
+
+func TestManualMoveIsSilent(t *testing.T) {
+	_, out, err := runFakeErr(t, fake{act: "move", pool: []account.Account{work, personal}, claudeArgs: []string{"--resume", "sid-1"}})
+	if err != nil || strings.Contains(out, "[notify]") {
+		t.Fatalf("a move you typed needs no notification: err=%v out=%q", err, out)
+	}
+}
+
+// waitNotes keeps only wait-for-reset notices (other notifications — heads-up,
+// limit — are covered by their own tests).
+func waitNotes(notes []string) []string {
+	var out []string
+	for _, n := range notes {
+		if strings.Contains(n, "All accounts for this chat") {
+			out = append(out, n)
+		}
+	}
+	return out
 }

@@ -363,7 +363,7 @@ func TestConfigTextListsEveryKey(t *testing.T) {
 	c := config.Defaults()
 	c.EventCommand = "cat >> /tmp/e"
 	out := configText(c)
-	for _, k := range []string{"trigger", "threshold", "mode", "idleMigrateMinutes", "notice", "eventCommand", "waitForReset", "modelFallback", "modelNotice", "resumeMessage", "cat >> /tmp/e", "sonnet"} {
+	for _, k := range []string{"trigger", "threshold", "mode", "idleMigrateMinutes", "notice", "eventCommand", "waitForReset", "modelFallback", "modelNotice", "resumeMessage", "cat >> /tmp/e", "sonnet", "notify"} {
 		if !strings.Contains(out, k) {
 			t.Fatalf("config show is missing %q:\n%s", k, out)
 		}

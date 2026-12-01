@@ -64,9 +64,9 @@ var (
 	killGrace               = 5 * time.Second
 	stderr        io.Writer = os.Stderr
 
-	usagePollInterval = 60 * time.Second // proactive: how often the active account's usage is checked
-	notify            = macNotify        // in-session messages (stderr would garble Claude's screen)
-	clock             = time.Now         // idle-time measurement
+	usagePollInterval = 60 * time.Second                                     // proactive: how often the active account's usage is checked
+	notify            = func(title, msg string) { send(title, msg, "", "") } // replies to what the user did in a chat
+	clock             = time.Now                                             // idle-time measurement
 	// markerRoot is where cross-chat "account hit a hard limit" markers live
 	// (shared by every switcch session on this machine).
 	markerRoot = func(root string) string { return root }
@@ -93,11 +93,6 @@ func pgrepChildren(pid int) []int {
 		}
 	}
 	return kids
-}
-
-func macNotify(title, msg string) {
-	q := func(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"` }
-	_ = exec.Command("osascript", "-e", "display notification "+q(msg)+" with title "+q(title)).Run()
 }
 
 // limitedMarker is touched when a chat on a hits a hard limit, so other chats
@@ -179,7 +174,7 @@ func decide(e hookEvent) action {
 	return stay
 }
 
-func notice(tmpl string, from, to account.Account) string {
+func noticeText(tmpl string, from, to account.Account) string {
 	return strings.NewReplacer("{from}", name(from), "{to}", name(to)).Replace(tmpl)
 }
 
@@ -300,8 +295,7 @@ type chat struct {
 	armedLim float64          // the line that armed it (targets must be under it)
 	idle     time.Time        // when the chat last became idle (clock())
 	lastPoll time.Time
-	notified map[string]bool // advisory notices already posted, by kind
-	baseline map[int]bool    // Claude's child processes when a turn first started (MCP servers)
+	baseline map[int]bool // Claude's child processes when a turn first started (MCP servers)
 }
 
 // move is a decided switch; to is provisional until commit prepares it.
@@ -401,14 +395,6 @@ func (c *chat) optSpec() optSpec {
 		}
 	}
 	return c.spec
-}
-
-// advise posts one notification per kind ("threshold", "limit") per Claude process.
-func (c *chat) advise(kind, text string) {
-	if !c.notified[kind] {
-		notify("switcch", text)
-		c.notified[kind] = true
-	}
 }
 
 func (c *chat) arm(limit float64) {
@@ -520,13 +506,14 @@ func (c *chat) tick() *move {
 				c.startWait()
 			}
 		}
-		if !auto {
-			if tgt != nil {
-				c.advise("limit", fmt.Sprintf("%s hit its usage limit (chat in %s). To continue it on %s, send: switcch move", name(c.active), c.folder(), name(*tgt)))
-			} else {
-				c.advise("limit", fmt.Sprintf("%s hit its usage limit (chat in %s). No other account is set up for this chat.", name(c.active), c.folder()))
-			}
+		// Not moving: tell the user once for this account (an automatic move
+		// is announced as a move instead).
+		win, _ := windowOf(c.active, 100)
+		text := fmt.Sprintf("%s hit its usage limit — %s on it.", name(c.active), chats(chatsOn(c.active.Slot)))
+		if tgt != nil && !auto {
+			text += fmt.Sprintf(` Send "switcch move" in a chat to continue it on %s.`, name(*tgt))
 		}
+		c.announce("limit", c.active, win, text)
 		// No viable account: leave Claude showing its limit (ration).
 	}
 	busy := exists(filepath.Join(c.sigDir, hooks.BusyFile))
@@ -566,16 +553,22 @@ func (c *chat) tick() *move {
 		if over {
 			if auto {
 				c.arm(lim)
-			} else {
-				if u, err := usageOf(c.active); err == nil {
-					lim = peak(u)
-				}
-				msg := fmt.Sprintf("%s is at %.0f%% of its usage (chat in %s).", name(c.active), lim, c.folder())
-				if tgt := c.next(100); tgt != nil {
-					msg += fmt.Sprintf(" To continue it on %s, send: switcch move", name(*tgt))
-				}
-				c.advise("threshold", msg)
 			}
+			pct := lim
+			if u, err := usageOf(c.active); err == nil {
+				pct = peak(u)
+			}
+			win, _ := windowOf(c.active, lim)
+			text := fmt.Sprintf("%s is at %.0f%% — %s on it.", name(c.active), pct, chats(chatsOn(c.active.Slot)))
+			switch {
+			case auto && c.armedTo != nil:
+				text = fmt.Sprintf("%s is at %.0f%% — its %s will continue on %s as each turn ends.", name(c.active), pct, chats(chatsOn(c.active.Slot)), name(*c.armedTo))
+			case !auto:
+				if tgt := c.next(100); tgt != nil {
+					text += fmt.Sprintf(` Send "switcch move" in a chat to continue it on %s.`, name(*tgt))
+				}
+			}
+			c.announce("threshold", c.active, win, text)
 		}
 	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
@@ -644,7 +637,7 @@ func (c *chat) message(m *move) string {
 	case m.to.Slot == c.active.Slot:
 		return m.prompt
 	default:
-		msg = notice(c.o.Config.Notice, c.active, m.to)
+		msg = noticeText(c.o.Config.Notice, c.active, m.to)
 	}
 	if m.hasPrompt {
 		msg += "\n\n" + m.prompt
@@ -692,7 +685,7 @@ func Run(ctx context.Context, o Options) error {
 	var movedAt time.Time
 	for {
 		clearMarkers(sigDir)
-		c.armedTo, c.armedLim, c.notified, c.lastPoll, c.idle, c.baseline = nil, 0, map[string]bool{}, time.Time{}, clock(), nil
+		c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
 		c.waitUntil = time.Time{}
 		cmd := command(claude, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -749,14 +742,12 @@ func Run(ctx context.Context, o Options) error {
 		if m.to.Slot != c.active.Slot {
 			fmt.Fprintf(stderr, "\nswitcch: moving this chat %s → %s…\n", name(c.active), name(m.to))
 		}
-		// Automatic moves are announced so they're never missed; a move the
-		// user typed needs no notification.
-		switch {
-		case m.manual:
-		case m.model != "":
-			notify("switcch", fmt.Sprintf("%s hit its %s limit (chat in %s) — continuing with %s.", name(c.active), m.fromModel, c.folder(), m.model))
-		case m.to.Slot != c.active.Slot:
-			notify("switcch", fmt.Sprintf("Moved a chat in %s from %s to %s.", c.folder(), name(c.active), name(m.to)))
+		// Automatic moves to another account are announced (one notification
+		// per account pair and window, counting up); a move the user typed or a
+		// model fallback (its in-chat note suffices) is not.
+		if !m.manual && m.model == "" && m.to.Slot != c.active.Slot {
+			win, _ := windowOf(c.active, m.limit)
+			c.announceMove(c.active, m.to, win)
 		}
 		stopChild(cmd, exited)
 		if s, ok := take(sigDir, hooks.Intercept); ok {

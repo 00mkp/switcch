@@ -300,7 +300,8 @@ Usage:
                               trigger (proactive|reactive), threshold (1-100),
                               mode (auto|advisory), idleMigrateMinutes,
                               waitForReset (true|false), modelFallback (a,b | ""),
-                              eventCommand, notice, modelNotice, resumeMessage
+                              eventCommand, notice, modelNotice, resumeMessage,
+                              notify (all|limits|off)
   switcch mcp                 compare the MCP servers/connectors each account sees here
   switcch version             print the version
   switcch help                show this help
@@ -336,8 +337,8 @@ func configText(c config.Config) string {
 	if mf == "" {
 		mf = "(off)"
 	}
-	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nmode               %s\nidleMigrateMinutes %d\nwaitForReset       %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
-		c.Trigger, c.Threshold, c.Mode, c.IdleMigrateMinutes, c.WaitForReset, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
+	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nmode               %s\nidleMigrateMinutes %d\nwaitForReset       %t\nnotify             %s\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
+		c.Trigger, c.Threshold, c.Mode, c.IdleMigrateMinutes, c.WaitForReset, c.Notify, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
 }
 
 // hookPaths returns the user's real ~/.claude/settings.json and the absolute

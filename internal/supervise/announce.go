@@ -1,0 +1,92 @@
+//go:build darwin
+
+package supervise
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/00mkp/switcch/internal/account"
+	"github.com/00mkp/switcch/internal/notice"
+	"github.com/00mkp/switcch/internal/notifier"
+	"github.com/00mkp/switcch/internal/session"
+	"github.com/00mkp/switcch/internal/usage"
+)
+
+// Seams.
+var (
+	// send is the one path to the user's notifications (title, body, id, thread).
+	send = notifier.Post
+	// chatsOn counts the running switcch chats on an account (slot).
+	chatsOn = func(slot int) int {
+		l, _ := session.List()
+		n := 0
+		for _, s := range l {
+			if s.Slot == slot {
+				n++
+			}
+		}
+		return n
+	}
+)
+
+// chats renders "1 chat" / "3 chats".
+func chats(n int) string {
+	if n == 1 {
+		return "1 chat"
+	}
+	return strconv.Itoa(n) + " chats"
+}
+
+// windowOf is the usage window of a that is at/over line — the one that has
+// to reset before a has room again — as its reset time and a label ("5-hour",
+// "weekly"). Zero time when unknown or nothing is over the line.
+func windowOf(a account.Account, line float64) (time.Time, string) {
+	u, err := usageOf(a)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	var at time.Time
+	label := ""
+	for _, w := range []struct {
+		w     usage.Window
+		label string
+	}{{u.FiveHour, "5-hour"}, {u.SevenDay, "weekly"}} {
+		if w.w.Utilization >= line && w.w.HasReset && w.w.ResetsAt.After(at) {
+			at, label = w.w.ResetsAt, w.label
+		}
+	}
+	return at, label
+}
+
+// announce tells the user about an account event once, however many chats
+// notice it (kinds: "threshold", "limit"). Respects the notify setting:
+// "threshold" only with notify=all; nothing with notify=off.
+func (c *chat) announce(kind string, a account.Account, window time.Time, text string) {
+	switch c.o.Config.Notify {
+	case "off":
+		return
+	case "limits":
+		if kind == "threshold" {
+			return
+		}
+	}
+	notice.Post(c.mroot, notice.Event{
+		Key:    fmt.Sprintf("%s:%d", kind, a.Slot),
+		Window: window,
+		Text:   text,
+		Thread: name(a),
+	}, send)
+}
+
+// announceMove updates the one "N chats moved from A to B" notification for
+// this window (same id, so the banner is replaced rather than stacked).
+func (c *chat) announceMove(from, to account.Account, window time.Time) {
+	if c.o.Config.Notify == "off" {
+		return
+	}
+	key := fmt.Sprintf("moved:%d:%d", from.Slot, to.Slot)
+	n := notice.Bump(c.mroot, key, window)
+	send("switcch", fmt.Sprintf("%s moved from %s to %s.", chats(n), name(from), name(to)), key, name(from))
+}
