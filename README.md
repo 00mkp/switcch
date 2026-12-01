@@ -78,9 +78,10 @@ cd ~/code/project && switcch mcp
 - **Model caps.** If only one model is capped (say Opus), the chat first continues on Sonnet on the same account, and only switches accounts if that is capped too.
 - **Nowhere to go.** If every account a chat may use is out, it behaves like plain Claude Code. Turn on `waitForReset` to have switcch continue the chat by itself when the first account resets.
 - **Background work.** If a background task from the turn is still running when the turn ends, the chat waits for your next message instead of restarting under it.
-- **You always hear about it.** Every automatic move posts a macOS notification naming the folder and both accounts.
+- **Back home after the reset.** A chat that moved off its home account (the one you started it on) goes back once the limit it left for has reset: the reset time has passed, a fresh reading shows home under your threshold, and home hasn't refused another chat since. It moves at a safe point — a turn end or your next message — with a note like `[switcch] work's 5-hour limit reset — back on work.` This happens even in advisory mode, since going home only saves the fallback. A chat you moved yourself while home still had room stays where you put it (`switcch config set returnAfterManualMove true` brings those back too); `returnHome off` turns it off.
+- **You hear about it once.** switcch's notifications come from its own small notifier app (built by `switcch setup`; allow "switcch" when macOS asks, or in System Settings → Notifications). Each event is announced once per account, however many chats notice it: "work is at 91% — 6 chats on it…", "work hit its usage limit…", "3 chats moved from work to personal.", "work's 5-hour limit reset — 3 chats moved back to work." Moves you make yourself aren't announced. `switcch notify test` sends a sample; `switcch config set notify limits` drops the early heads-up, `off` silences them.
 - **Move a chat yourself.** Send `switcch move` as your message (or `switcch move personal` to pick the account). The chat continues on its next account in the same conversation; the command itself never reaches Claude. It only moves within the chat's own accounts, so a pinned chat stays put.
-- **Prefer to decide yourself?** `switcch config set mode advisory`: switcch never moves a chat on its own. You get a notification at the threshold and another when the limit is actually hit, each telling you to send `switcch move` to continue on the fallback.
+- **Prefer to decide yourself?** `switcch config set mode advisory`: switcch never moves a chat off its home account on its own. You get a notification at the threshold and another when the limit is actually hit, each telling you to send `switcch move` in a chat to continue it on the fallback. Chats still come home automatically after the reset.
 
 One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (use these instead), `--trigger`, `--threshold`, `--mode`.
 
@@ -96,6 +97,9 @@ One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (
 | `idleMigrateMinutes` | `0` | Above 0, also move a marked chat that has been idle this long. |
 | `modelFallback` | `sonnet` | Models to try on the same account when one model is capped. `""` turns it off. |
 | `waitForReset` | `false` | When every account is out, wait for the first reset and continue the chat. |
+| `notify` | `all` | `all`: heads-up at the threshold, limits and moves; `limits`: no heads-up; `off`: no notifications. Each is sent once per account and event. |
+| `returnHome` | `auto` | `auto`: chats go back to their home account once its limit resets (also in advisory mode); `off`: they stay. |
+| `returnAfterManualMove` | `false` | `true`: also bring back chats you moved yourself while home still had room. |
 | `eventCommand` | off | A command run when a chat hits a limit or runs out of accounts (see below). |
 | `notice` | `[switcch] {from} hit its usage limit — continuing on {to}.` | First message after a move. |
 | `modelNotice` | `[switcch] {account} hit its {from} limit — continuing with {to}.` | First message after a model fallback. |
