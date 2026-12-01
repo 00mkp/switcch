@@ -180,9 +180,11 @@ func (e *exitCodeErr) ExitCode() int { return e.code }
 func TestPostNeverBlocks(t *testing.T) {
 	r := &recorder{}
 	seams(t, r, true)
+	done := make(chan struct{})
 	run = func(ctx context.Context, name string, args ...string) error {
+		defer close(done)
 		select {
-		case <-time.After(5 * time.Second):
+		case <-time.After(300 * time.Millisecond):
 		case <-ctx.Done():
 		}
 		return errors.New("slow")
@@ -192,6 +194,9 @@ func TestPostNeverBlocks(t *testing.T) {
 	if d := time.Since(start); d > 50*time.Millisecond {
 		t.Fatalf("Post blocked for %v", d)
 	}
+	// Let the background post finish against the stub before cleanup puts the
+	// real runner back — otherwise it could post a real "x" notification.
+	<-done
 }
 
 func TestStatus(t *testing.T) {
