@@ -39,6 +39,9 @@ type Options struct {
 	Config     config.Config
 	ClaudeArgs []string
 	RuntimeDir string // parent of the per-session signal dir ("" = default)
+	// Reload returns current settings and pool when either changed since the
+	// last call (changed=false: nothing to do). Nil: settings are fixed.
+	Reload func() (cfg config.Config, pool []account.Account, changed bool, err error)
 }
 
 // ExitError carries Claude's exit status when it ended on its own, non-zero.
@@ -310,6 +313,7 @@ type chat struct {
 	away          *away
 	returning     bool // armed to go home at the next safe point
 	announcedOver bool // this launch already announced its threshold crossing
+	lastReload    time.Time
 	lastHomeCheck time.Time
 
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
@@ -413,6 +417,24 @@ func (c *chat) poolNames() string {
 	return strings.Join(n, ", ")
 }
 
+// reload applies settings/fallback changes made while the chat runs (checked
+// at most once per usage poll). An unreadable file keeps the current settings;
+// the home account never changes; anything already armed proceeds as armed.
+func (c *chat) reload() {
+	if c.o.Reload == nil || time.Since(c.lastReload) < usagePollInterval {
+		return
+	}
+	c.lastReload = time.Now()
+	cfg, pool, changed, err := c.o.Reload()
+	if !changed || err != nil {
+		return
+	}
+	c.o.Config = cfg
+	if len(pool) > 0 && pool[0].Slot == c.o.Pool[0].Slot {
+		c.o.Pool = pool
+	}
+}
+
 func (c *chat) skip(a account.Account) bool {
 	if t, ok := c.capped[a.Slot]; ok && time.Since(t) < limitedTTL {
 		return true
@@ -482,6 +504,7 @@ func (c *chat) backgroundWork() bool {
 
 // tick processes pending hook signals and timers; non-nil = move the chat.
 func (c *chat) tick() *move {
+	c.reload() // settings or fallback lists changed while running
 	cfg := c.o.Config
 	auto := cfg.Mode != "advisory"
 	now := clock()

@@ -19,6 +19,9 @@ type Store struct {
 	Accounts []Account `json:"accounts"`
 }
 
+// Path is the account registry's location.
+func Path() (string, error) { return statePath() }
+
 // statePath is ${XDG_CONFIG_HOME:-~/.config}/switcch/state.json.
 func statePath() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")

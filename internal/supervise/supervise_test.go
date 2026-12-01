@@ -555,7 +555,7 @@ func scripted(t *testing.T, cfg config.Config, pool []account.Account, util map[
 			}
 		}
 	}()
-	err := Run(context.Background(), Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root})
+	err := Run(context.Background(), Options{Pool: pool, Config: cfg, ClaudeArgs: scriptedArgs, RuntimeDir: root, Reload: scriptedReload})
 	stepsStopped.Store(true)
 	stepsDone.Wait()
 	if err != nil {
@@ -574,8 +574,9 @@ var (
 	scriptedUsage    func(account.Account) (usage.Usage, error)
 	scriptedRoot     string // share one runtime dir between scripted runs ("" = fresh)
 	testRecord       func(session.Session)
-	scriptedAct      string                          // fake claude behaviour ("" = block on the first launch only)
-	scriptedWait     string                          // fake claude lifetime ("" = 700ms)
+	scriptedAct      string // fake claude behaviour ("" = block on the first launch only)
+	scriptedWait     string // fake claude lifetime ("" = 700ms)
+	scriptedReload   func() (config.Config, []account.Account, bool, error)
 	scriptedLog      string                          // launches log of the current scripted run
 	scriptedReadAt   func(account.Account) time.Time // when the (cached) reading was taken
 	scriptedIDs      []string                        // notification ids sent in the last scripted run(s)

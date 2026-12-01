@@ -594,10 +594,53 @@ func run(args []string) error {
 				fmt.Fprintf(os.Stderr, "switcch: warning: could not install hooks (%v) — this chat runs without automatic failover\n", err)
 			}
 		}
-		err = supervise.Run(context.Background(), supervise.Options{Pool: pool, Config: cfg, ClaudeArgs: cmd.claudeArgs})
+		err = supervise.Run(context.Background(), supervise.Options{Pool: pool, Config: cfg, ClaudeArgs: cmd.claudeArgs, Reload: makeReload(cmd, a)})
 		return friendlyLaunchError(cmd.ref, err)
 	}
 	return nil
+}
+
+// makeReload lets a running chat pick up settings and fallback-list changes:
+// when config.json or the account registry changed since the last call, it
+// re-runs exactly what launch does with the chat's own launch flags (so
+// --threshold, --pin, --fallback … keep winning).
+func makeReload(cmd command, a account.Account) func() (config.Config, []account.Account, bool, error) {
+	mtime := func(path func() (string, error)) time.Time {
+		p, err := path()
+		if err != nil {
+			return time.Time{}
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return time.Time{}
+		}
+		return fi.ModTime()
+	}
+	lastCfg, lastAcc := mtime(config.Path), mtime(account.Path)
+	return func() (config.Config, []account.Account, bool, error) {
+		c, s := mtime(config.Path), mtime(account.Path)
+		if c.Equal(lastCfg) && s.Equal(lastAcc) {
+			return config.Config{}, nil, false, nil
+		}
+		lastCfg, lastAcc = c, s
+		cfg, err := effectiveConfig(cmd)
+		if err != nil {
+			return cfg, nil, true, err
+		}
+		store, err := account.Load()
+		if err != nil {
+			return cfg, nil, true, err
+		}
+		// The account as it is now (its fallback list may have changed).
+		cur := a
+		for _, x := range store.List() {
+			if x.Slot == a.Slot {
+				cur = x
+			}
+		}
+		pool, err := resolvePool(store, cur, cmd)
+		return cfg, pool, true, err
+	}
 }
 
 // resolvePool is the session's account pool: the account plus its configured

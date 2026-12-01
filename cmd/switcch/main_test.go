@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/00mkp/switcch/internal/account"
 	"github.com/00mkp/switcch/internal/config"
@@ -478,4 +479,49 @@ func TestIconNote(t *testing.T) {
 	if n := iconNote(true); n != "" {
 		t.Fatalf("iconNote(true) = %q", n)
 	}
+}
+
+func TestMakeReloadOverridesWin(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	s, _ := account.Load()
+	s.Add(account.Account{Email: "w@x.com", Alias: "work"})
+	s.Add(account.Account{Email: "p@x.com", Alias: "personal"})
+	_ = s.Save()
+	w, _ := s.Resolve("work")
+	reload := makeReload(command{threshold: "95"}, w)
+	if _, _, changed, _ := reload(); changed {
+		t.Fatal("nothing changed since launch")
+	}
+	if err := config.Set("threshold", "50"); err != nil {
+		t.Fatal(err)
+	}
+	bump(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "switcch", "config.json"))
+	c, pool, changed, err := reload()
+	if err != nil || !changed || c.Threshold != 95 {
+		t.Fatalf("a change is picked up, and the launch override (95) still wins: %+v %v %v", c.Threshold, changed, err)
+	}
+	if len(pool) != 1 || pool[0].Alias != "work" {
+		t.Fatalf("pool = %+v", pool)
+	}
+	_ = s.SetFallback("work", []string{"personal"})
+	_ = s.Save()
+	bump(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "switcch", "state.json"))
+	if _, pool, changed, _ := reload(); !changed || len(pool) != 2 {
+		t.Fatalf("a fallback added later is picked up: %+v %v", pool, changed)
+	}
+	if _, _, changed, _ := reload(); changed {
+		t.Fatal("no change since the last reload")
+	}
+}
+
+// bump moves a file's mtime forward so a change is visible even within the
+// filesystem's timestamp resolution.
+func bump(t *testing.T, p string) {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := fi.ModTime().Add(2 * time.Second)
+	_ = os.Chtimes(p, next, next)
 }

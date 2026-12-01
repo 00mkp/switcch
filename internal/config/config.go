@@ -65,6 +65,9 @@ func Defaults() Config {
 	}
 }
 
+// Path is the config file's location.
+func Path() (string, error) { return path() }
+
 func path() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
