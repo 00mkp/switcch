@@ -188,6 +188,8 @@ func TestHelperProcess(t *testing.T) {
 			hooks.WriteSignal(dir, hooks.Signal{Kind: hooks.RateLimited, SessionID: "sid-1", Model: m})
 		case "intercept":
 			hooks.WriteSignal(dir, hooks.Signal{Kind: hooks.Intercept, SessionID: "sid-1", Prompt: os.Getenv("FAKE_PROMPT")})
+		case "move": // the user typed "switcch move [target]"
+			hooks.WriteSignal(dir, hooks.Signal{Kind: hooks.MoveRequest, SessionID: "sid-1", Target: os.Getenv("FAKE_MOVE_TARGET")})
 		}
 		wait := 10 * time.Second
 		if d, err := time.ParseDuration(os.Getenv("FAKE_WAIT")); err == nil {
@@ -252,6 +254,7 @@ type fake struct {
 	mode                    string
 	root                    string // RuntimeDir ("" = a fresh temp dir)
 	noModelFallback         bool
+	moveTarget              string
 }
 
 // fakeSeams points the supervisor at the fake claude; returns the log path.
@@ -271,6 +274,7 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 			"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_CODE_RETRY_WATCHDOG=1",
 			"SWITCCH_FAKE_CLAUDE=1", "FAKE_LOG=" + logp, "FAKE_ACT=" + f.act, "FAKE_PROMPT=" + f.prompt,
 			"FAKE_TERM_PROMPT=" + f.termPrompt, "FAKE_EXIT_LATER=" + strconv.Itoa(f.exitLater),
+			"FAKE_MOVE_TARGET=" + f.moveTarget,
 		}, extraEnv...), nil
 	}
 	usageOf = usageMap(nil)
@@ -956,5 +960,60 @@ func TestResetLabel(t *testing.T) {
 	}
 	if got := resetLabel(now.Add(72*time.Hour), now); got != "Sat Nov 21 10:00" {
 		t.Fatalf("another day must show the date: %q", got)
+	}
+}
+
+// ---- v0.1.3: switcch move, notifications ----
+
+func TestMoveCommandMovesTheChat(t *testing.T) {
+	l, _, err := runFakeErr(t, fake{act: "move", mode: "advisory", pool: []account.Account{work, personal}, claudeArgs: []string{"--resume", "sid-1"}})
+	if err != nil || len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("switcch move must move the chat (also in advisory mode): err=%v %+v", err, l)
+	}
+	if sid, msg, ok := resumeOf(l[1].Args); !ok || sid != "sid-1" || msg != "[switcch] Continuing on personal (moved from work)." {
+		t.Fatalf("same conversation, with a note: %q", l[1].Args)
+	}
+	l, _, err = runFakeErr(t, fake{act: "move", moveTarget: "personal", pool: []account.Account{work, other, personal}, claudeArgs: []string{"--resume", "sid-1"}})
+	if err != nil || len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("switcch move <account> picks that account: err=%v %+v", err, l)
+	}
+}
+
+func TestMoveCommandRespectsTheChatsAccounts(t *testing.T) {
+	l, out, err := runFakeErr(t, fake{act: "move", pool: []account.Account{personal}})
+	if err != nil || len(l) != 1 || !strings.Contains(out, "pinned") {
+		t.Fatalf("a pinned chat never moves; say why: err=%v launches=%d out=%q", err, len(l), out)
+	}
+	l, out, err = runFakeErr(t, fake{act: "move", moveTarget: "other", pool: []account.Account{work, personal}, claudeArgs: []string{"--resume", "sid-1"}})
+	if err != nil || len(l) != 1 || !strings.Contains(out, "other") {
+		t.Fatalf("an account outside the chat's list is refused: err=%v launches=%d out=%q", err, len(l), out)
+	}
+}
+
+func TestAutoMoveNotifies(t *testing.T) {
+	_, out, err := runFakeErr(t, fake{act: "ratelimit", pool: []account.Account{work, personal}})
+	if err != nil || !strings.Contains(out, "[notify]") || !strings.Contains(out, "work") || !strings.Contains(out, "personal") {
+		t.Fatalf("an automatic move must post a notification naming both accounts: %q", out)
+	}
+}
+
+func TestAdvisoryNotifiesThresholdThenLimit(t *testing.T) {
+	c := proactive()
+	c.Mode = "advisory"
+	_, _, notes, _ := scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 91},
+		[]step{{100 * time.Millisecond, hardLimit}})
+	if len(notes) != 2 {
+		t.Fatalf("want the 90%% heads-up AND the limit notice, got %q", notes)
+	}
+	if !strings.Contains(notes[0], "91%") || !strings.Contains(notes[1], "switcch move") || !strings.Contains(notes[1], "personal") {
+		t.Fatalf("notices = %q", notes)
+	}
+}
+
+func TestMoveCommandInAnEmptyChatDoesNothing(t *testing.T) {
+	// No message has been sent yet, so there is no conversation to resume.
+	l, out, err := runFakeErr(t, fake{act: "move", pool: []account.Account{work, personal}})
+	if err != nil || len(l) != 1 || !strings.Contains(out, "nothing to move") {
+		t.Fatalf("an empty chat must not be moved: err=%v launches=%d out=%q", err, len(l), out)
 	}
 }

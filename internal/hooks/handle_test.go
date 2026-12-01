@@ -201,3 +201,42 @@ func TestClassifyModelCap(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyMoveCommand(t *testing.T) {
+	cases := []struct {
+		prompt string
+		kind   Kind
+		target string
+	}{
+		{"switcch move", MoveRequest, ""},
+		{"  Switcch Move personal \n", MoveRequest, "personal"},
+		{"switcch moved it", PromptSubmitted, ""},
+		{"please switcch move", PromptSubmitted, ""},
+		{"switcch move a b", PromptSubmitted, ""},
+	}
+	for _, c := range cases {
+		s := Classify("UserPromptSubmit", payload(map[string]any{"prompt": c.prompt}))
+		if s.Kind != c.kind || s.Target != c.target {
+			t.Errorf("%q: got %q/%q, want %q/%q", c.prompt, s.Kind, s.Target, c.kind, c.target)
+		}
+	}
+}
+
+func TestHandleHookMoveCommandIsHeldBack(t *testing.T) {
+	dir := t.TempDir()
+	own(t, dir)
+	code, msg := HandleHook("UserPromptSubmit", strings.NewReader(string(payload(map[string]any{"prompt": "switcch move personal"}))), env(dir))
+	if code != 2 || !strings.Contains(msg, "switcch") {
+		t.Fatalf("the command must not reach Claude (exit 2), got %d %q", code, msg)
+	}
+	s, err := ReadSignal(dir, MoveRequest)
+	if err != nil || s.Target != "personal" || s.SessionID != "sid-123" {
+		t.Fatalf("move request signal: %+v %v", s, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, BusyFile)); err == nil {
+		t.Fatal("a held-back command starts no turn")
+	}
+	if _, err := ReadSignal(dir, Intercept); err == nil {
+		t.Fatal("the command itself must never be carried as a message")
+	}
+}

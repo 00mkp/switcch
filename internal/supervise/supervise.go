@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -284,6 +285,8 @@ type chat struct {
 	waitSince time.Time
 	waitFor   account.Account
 
+	hasConversation bool // a turn has finished (or the chat was resumed): there is something to move
+
 	started     time.Time // first launch of this supervisor (registry)
 	cwd         string
 	recordedSid string
@@ -297,8 +300,8 @@ type chat struct {
 	armedLim float64          // the line that armed it (targets must be under it)
 	idle     time.Time        // when the chat last became idle (clock())
 	lastPoll time.Time
-	notified bool
-	baseline map[int]bool // Claude's child processes when a turn first started (MCP servers)
+	notified map[string]bool // advisory notices already posted, by kind
+	baseline map[int]bool    // Claude's child processes when a turn first started (MCP servers)
 }
 
 // move is a decided switch; to is provisional until commit prepares it.
@@ -308,6 +311,7 @@ type move struct {
 	prompt    string  // intercepted user message(s), sent verbatim
 	hasPrompt bool
 	hard      bool   // caused by a hard limit (no target left ⇒ pool exhausted)
+	manual    bool   // the user asked for it ("switcch move")
 	model     string // same-account model fallback: relaunch with --model model
 	fromModel string // …because this model hit its cap
 }
@@ -354,6 +358,28 @@ func (c *chat) startWait() {
 func (c *chat) skipWait(a account.Account) bool  { return c.failed[a.Slot] }
 func (c *chat) isLimited(a account.Account) bool { return limitedRecently(c.mroot, a) }
 
+// folder is the chat's folder name, for notifications.
+func (c *chat) folder() string { return filepath.Base(c.cwd) }
+
+// poolAccount finds ref (alias, email or slot) among this chat's accounts.
+func (c *chat) poolAccount(ref string) *account.Account {
+	for i := range c.o.Pool {
+		a := c.o.Pool[i]
+		if strings.EqualFold(ref, a.Alias) || strings.EqualFold(ref, a.Email) || ref == strconv.Itoa(a.Slot) {
+			return &c.o.Pool[i]
+		}
+	}
+	return nil
+}
+
+func (c *chat) poolNames() string {
+	var n []string
+	for _, a := range c.o.Pool {
+		n = append(n, name(a))
+	}
+	return strings.Join(n, ", ")
+}
+
 func (c *chat) skip(a account.Account) bool {
 	if t, ok := c.capped[a.Slot]; ok && time.Since(t) < limitedTTL {
 		return true
@@ -377,10 +403,11 @@ func (c *chat) optSpec() optSpec {
 	return c.spec
 }
 
-func (c *chat) advise(text string) {
-	if !c.notified {
+// advise posts one notification per kind ("threshold", "limit") per Claude process.
+func (c *chat) advise(kind, text string) {
+	if !c.notified[kind] {
 		notify("switcch", text)
-		c.notified = true
+		c.notified[kind] = true
 	}
 }
 
@@ -426,6 +453,25 @@ func (c *chat) tick() *move {
 	auto := cfg.Mode != "advisory"
 	now := clock()
 
+	// 0. The user typed "switcch move [account]": move now, in any mode — but
+	// only within this chat's own accounts (a pin never moves).
+	if s, ok := take(c.sigDir, hooks.MoveRequest); ok {
+		c.sid = cmp.Or(s.SessionID, c.sid)
+		if len(c.o.Pool) < 2 {
+			notify("switcch", fmt.Sprintf("This chat is pinned to %s, so it can't move.", name(c.active)))
+		} else if !c.hasConversation {
+			notify("switcch", "This chat has nothing to move yet — send a first message, then switcch move.")
+		} else if s.Target == "" {
+			if tgt := c.next(100); tgt != nil {
+				return &move{to: *tgt, limit: 100, manual: true}
+			}
+			notify("switcch", "No other account for this chat has usage left.")
+		} else if tgt := c.poolAccount(s.Target); tgt != nil && tgt.Slot != c.active.Slot {
+			return &move{to: *tgt, limit: 100, manual: true}
+		} else {
+			notify("switcch", fmt.Sprintf("Can't move to %q: this chat can use %s.", s.Target, c.poolNames()))
+		}
+	}
 	// 1. An intercepted prompt (chat was armed and the user sent a message).
 	if s, ok := take(c.sigDir, hooks.Intercept); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
@@ -442,6 +488,7 @@ func (c *chat) tick() *move {
 	// 2. A hard limit: always switches in auto mode; tells other chats on this account.
 	if s, ok := take(c.sigDir, hooks.RateLimited); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
+		c.hasConversation = true
 		// A model-specific cap: try another model on this account first.
 		// The account itself isn't exhausted, so no limited marker.
 		if s.Model != "" && auto {
@@ -474,7 +521,11 @@ func (c *chat) tick() *move {
 			}
 		}
 		if !auto {
-			c.advise(name(c.active) + " hit its usage limit")
+			if tgt != nil {
+				c.advise("limit", fmt.Sprintf("%s hit its usage limit (chat in %s). To continue it on %s, send: switcch move", name(c.active), c.folder(), name(*tgt)))
+			} else {
+				c.advise("limit", fmt.Sprintf("%s hit its usage limit (chat in %s). No other account is set up for this chat.", name(c.active), c.folder()))
+			}
 		}
 		// No viable account: leave Claude showing its limit (ration).
 	}
@@ -489,6 +540,7 @@ func (c *chat) tick() *move {
 	// killed, in which case it stays armed and moves on the next prompt.
 	if s, ok := take(c.sigDir, hooks.Stopped); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
+		c.hasConversation = true
 		c.idle = now
 		if c.armedTo != nil && auto && !c.backgroundWork() {
 			if tgt := c.retarget(); tgt != nil {
@@ -515,7 +567,14 @@ func (c *chat) tick() *move {
 			if auto {
 				c.arm(lim)
 			} else {
-				c.advise(fmt.Sprintf("%s is over %.0f%% of its usage — consider switching accounts", name(c.active), lim))
+				if u, err := usageOf(c.active); err == nil {
+					lim = peak(u)
+				}
+				msg := fmt.Sprintf("%s is at %.0f%% of its usage (chat in %s).", name(c.active), lim, c.folder())
+				if tgt := c.next(100); tgt != nil {
+					msg += fmt.Sprintf(" To continue it on %s, send: switcch move", name(*tgt))
+				}
+				c.advise("threshold", msg)
 			}
 		}
 	}
@@ -578,6 +637,8 @@ func (c *chat) commit(m *move) ([]string, bool) {
 func (c *chat) message(m *move) string {
 	var msg string
 	switch {
+	case m.manual:
+		msg = fmt.Sprintf("[switcch] Continuing on %s (moved from %s).", name(m.to), name(c.active))
 	case m.model != "":
 		msg = strings.NewReplacer("{account}", name(c.active), "{from}", m.fromModel, "{to}", m.model).Replace(c.o.Config.ModelNotice)
 	case m.to.Slot == c.active.Slot:
@@ -620,7 +681,7 @@ func Run(ctx context.Context, o Options) error {
 	defer signal.Stop(term)
 
 	c := &chat{o: o, sigDir: sigDir, mroot: markerRoot(root), claude: claude, active: o.Pool[0],
-		sid: resumeID(o.ClaudeArgs), failed: map[int]bool{}, triedModels: map[string]bool{}, capped: map[int]time.Time{}, started: time.Now()}
+		sid: resumeID(o.ClaudeArgs), hasConversation: resumeID(o.ClaudeArgs) != "" || slices.Contains(o.ClaudeArgs, "--continue") || slices.Contains(o.ClaudeArgs, "-c"), failed: map[int]bool{}, triedModels: map[string]bool{}, capped: map[int]time.Time{}, started: time.Now()}
 	c.cwd, _ = os.Getwd()
 	_, env, err := prepare(c.active)
 	if err != nil {
@@ -631,7 +692,7 @@ func Run(ctx context.Context, o Options) error {
 	var movedAt time.Time
 	for {
 		clearMarkers(sigDir)
-		c.armedTo, c.armedLim, c.notified, c.lastPoll, c.idle, c.baseline = nil, 0, false, time.Time{}, clock(), nil
+		c.armedTo, c.armedLim, c.notified, c.lastPoll, c.idle, c.baseline = nil, 0, map[string]bool{}, time.Time{}, clock(), nil
 		c.waitUntil = time.Time{}
 		cmd := command(claude, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -688,6 +749,15 @@ func Run(ctx context.Context, o Options) error {
 		if m.to.Slot != c.active.Slot {
 			fmt.Fprintf(stderr, "\nswitcch: moving this chat %s → %s…\n", name(c.active), name(m.to))
 		}
+		// Automatic moves are announced so they're never missed; a move the
+		// user typed needs no notification.
+		switch {
+		case m.manual:
+		case m.model != "":
+			notify("switcch", fmt.Sprintf("%s hit its %s limit (chat in %s) — continuing with %s.", name(c.active), m.fromModel, c.folder(), m.model))
+		case m.to.Slot != c.active.Slot:
+			notify("switcch", fmt.Sprintf("Moved a chat in %s from %s to %s.", c.folder(), name(c.active), name(m.to)))
+		}
 		stopChild(cmd, exited)
 		if s, ok := take(sigDir, hooks.Intercept); ok {
 			if m.hasPrompt {
@@ -709,6 +779,7 @@ func Run(ctx context.Context, o Options) error {
 			c.model = m.model
 		}
 		args = relaunchArgs(o.ClaudeArgs, c.optSpec(), c.model, c.sid, msg)
+		c.hasConversation = true // resumed, or the carried message starts it
 		c.active, env = m.to, nextEnv
 	}
 }

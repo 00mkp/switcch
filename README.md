@@ -78,6 +78,9 @@ cd ~/code/project && switcch mcp
 - **Model caps.** If only one model is capped (say Opus), the chat first continues on Sonnet on the same account, and only switches accounts if that is capped too.
 - **Nowhere to go.** If every account a chat may use is out, it behaves like plain Claude Code. Turn on `waitForReset` to have switcch continue the chat by itself when the first account resets.
 - **Background work.** If a background task from the turn is still running when the turn ends, the chat waits for your next message instead of restarting under it.
+- **You always hear about it.** Every automatic move posts a macOS notification naming the folder and both accounts.
+- **Move a chat yourself.** Send `switcch move` as your message (or `switcch move personal` to pick the account). The chat continues on its next account in the same conversation; the command itself never reaches Claude. It only moves within the chat's own accounts, so a pinned chat stays put.
+- **Prefer to decide yourself?** `switcch config set mode advisory`: switcch never moves a chat on its own. You get a notification at the threshold and another when the limit is actually hit, each telling you to send `switcch move` to continue on the fallback.
 
 One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (use these instead), `--trigger`, `--threshold`, `--mode`.
 

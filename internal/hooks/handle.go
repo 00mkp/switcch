@@ -20,6 +20,8 @@ const (
 	Stopped         Kind = "stopped"
 	PromptSubmitted Kind = "prompt-submitted"
 	Intercept       Kind = "intercept"
+	// MoveRequest: the user typed "switcch move [account]" as their message.
+	MoveRequest Kind = "move-request"
 )
 
 // Signal is what a hook observed.
@@ -27,7 +29,8 @@ type Signal struct {
 	Kind      Kind   `json:"kind"`
 	SessionID string `json:"session_id"`
 	Prompt    string `json:"prompt,omitempty"`
-	Model     string `json:"model,omitempty"` // RateLimited: the capped model family, "" = account-wide
+	Target    string `json:"target,omitempty"` // MoveRequest: the account named, "" = next in the pool
+	Model     string `json:"model,omitempty"`  // RateLimited: the capped model family, "" = account-wide
 }
 
 // Marker files in the signal dir (written by the supervisor or the hook).
@@ -111,6 +114,13 @@ func Classify(event string, raw []byte) Signal {
 	_ = json.Unmarshal(raw, &p)
 	switch event {
 	case "UserPromptSubmit":
+		if f := strings.Fields(strings.ToLower(p.Prompt)); len(f) >= 2 && len(f) <= 3 && f[0] == "switcch" && f[1] == "move" {
+			target := ""
+			if len(f) == 3 {
+				target = strings.Fields(p.Prompt)[2] // as typed (aliases/emails)
+			}
+			return Signal{Kind: MoveRequest, SessionID: p.SessionID, Target: target}
+		}
 		return Signal{Kind: PromptSubmitted, SessionID: p.SessionID, Prompt: p.Prompt}
 	case "Stop":
 		return Signal{Kind: Stopped, SessionID: p.SessionID}
@@ -171,6 +181,11 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 	raw, _ := io.ReadAll(stdin)
 	s := Classify(event, raw)
 	switch s.Kind {
+	case MoveRequest:
+		if err := WriteSignal(dir, s); err != nil {
+			return 2, "switcch: couldn't hand the move to switcch (" + err.Error() + ")"
+		}
+		return 2, "switcch: moving this chat…"
 	case PromptSubmitted:
 		next, err := os.ReadFile(filepath.Join(dir, ArmedFile))
 		if err != nil { // not armed: let the prompt through untouched

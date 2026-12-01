@@ -298,6 +298,9 @@ Usage:
   switcch version             print the version
   switcch help                show this help
 
+In a switcch chat, send "switcch move" (or "switcch move <account>") as your message
+to continue that chat on another of its accounts right away.
+
 Launch flags (override for one session):
   --pin  --fallback a,b  --trigger T  --threshold N  --mode M   (-- passes the rest to claude)`
 
