@@ -21,6 +21,7 @@ import (
 	"github.com/00mkp/switcch/internal/capture"
 	"github.com/00mkp/switcch/internal/config"
 	"github.com/00mkp/switcch/internal/hooks"
+	"github.com/00mkp/switcch/internal/notifier"
 	"github.com/00mkp/switcch/internal/oauth"
 	"github.com/00mkp/switcch/internal/session"
 	"github.com/00mkp/switcch/internal/supervise"
@@ -258,6 +259,11 @@ func route(args []string) (command, error) {
 		return command{kind: "version"}, nil
 	case "setup":
 		return command{kind: "setup"}, nil
+	case "notify":
+		if len(args) == 2 && args[1] == "test" {
+			return command{kind: "notify-test"}, nil
+		}
+		return command{}, errors.New("usage: switcch notify test")
 	case "uninstall-hooks":
 		return command{kind: "uninstall-hooks"}, nil
 	case "config":
@@ -289,6 +295,7 @@ Usage:
                               pin an account (no failover)
   switcch setup               install switcch's hooks into ~/.claude/settings.json
   switcch uninstall-hooks     remove exactly the hooks switcch installed
+  switcch notify test         send a sample notification
   switcch config show | set <key> <value>
                               trigger (proactive|reactive), threshold (1-100),
                               mode (auto|advisory), idleMigrateMinutes,
@@ -491,6 +498,27 @@ func run(args []string) error {
 			return err
 		}
 		fmt.Printf("Installed switcch hooks (%s) in %s\n", strings.Join(hooks.Events, ", "), p)
+		info, _ := debug.ReadBuildInfo()
+		fmt.Println("Building switcch's notifier app… (macOS may ask you to allow notifications from switcch)")
+		if err := notifier.Install(versionString(info, version)); err != nil {
+			fmt.Printf("Notifications will come from Script Editor instead: %v\n", err)
+		} else {
+			fmt.Printf("Installed the notifier at %s\n", notifier.AppPath())
+		}
+		return nil
+	case "notify-test":
+		st, err := notifier.Status()
+		notifier.PostSync("switcch", "Test notification — this is how switcch will tell you about usage limits and moved chats.", "test", "switcch")
+		switch {
+		case err != nil:
+			fmt.Printf("Sent a test notification via Script Editor (%v).\n", err)
+		case st == "authorized" || st == "provisional" || st == "ephemeral":
+			fmt.Println("Sent a test notification from switcch.")
+		case st == "denied":
+			fmt.Println("Notifications from switcch are turned off. Turn them on in System Settings → Notifications → switcch.")
+		default:
+			fmt.Printf("macOS hasn't allowed switcch's notifications yet (%s). Allow them when asked, or in System Settings → Notifications → switcch.\n", st)
+		}
 		return nil
 	case "uninstall-hooks":
 		p, _, err := hookPaths()

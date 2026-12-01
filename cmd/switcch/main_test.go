@@ -447,3 +447,12 @@ func TestRenderMCPTable(t *testing.T) {
 		t.Fatalf("route mcp: %+v %v", c, err)
 	}
 }
+
+func TestRouteNotifyTest(t *testing.T) {
+	if c, err := route([]string{"notify", "test"}); err != nil || c.kind != "notify-test" {
+		t.Fatalf("route notify test: %+v %v", c, err)
+	}
+	if _, err := route([]string{"notify"}); err == nil {
+		t.Fatal("bare 'notify' needs a subcommand")
+	}
+}
