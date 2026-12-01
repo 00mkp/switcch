@@ -9,7 +9,7 @@
 - **Moving onto an account:** only while the target is under *its own* line — so work chats that fail over never push personal past 90%.
 - **Holding (the reserve):** when a chat's account is at/over its line and no other account can take the chat, the chat holds: the running turn always finishes; the next message is **held** (not sent to Claude) with a note in the chat and one notification per account/window ("personal reached its 90% reserve — 3 chats on it are holding. Send `switcch use-reserve` in a chat to use the reserve.").
 - **Held messages are kept**, not lost: switcch sends them, in order, when the hold lifts — on `switcch use-reserve` in that chat (that chat may then use the reserve until the account's next reset; others stay capped), or automatically when the account resets back under its line.
-- **Status line** shows a holding chat as `personal (reserve) · …`.
+- **Status line** shows a holding chat as `personal (at limit) · …`.
 - Return home, live settings, notifications (`notify` governs the reserve notice like a limit notice) unchanged otherwise.
 
 ## Approaches

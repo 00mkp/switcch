@@ -52,8 +52,16 @@ const (
 )
 
 // AppendHeld adds a held prompt (in order; safe across hook processes).
-func AppendHeld(dir, prompt string) error {
-	b, err := json.Marshal(prompt)
+func AppendHeld(dir, prompt string) error { return AppendHeldFor(dir, "", prompt) }
+
+type heldEntry struct {
+	Prompt    string `json:"prompt"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// AppendHeldFor adds a held prompt from session sid.
+func AppendHeldFor(dir, sid, prompt string) error {
+	b, err := json.Marshal(heldEntry{Prompt: prompt, SessionID: sid})
 	if err != nil {
 		return err
 	}
@@ -69,22 +77,25 @@ func AppendHeld(dir, prompt string) error {
 }
 
 // TakeHeld returns the held prompts in order and clears them.
-func TakeHeld(dir string) []string {
+func TakeHeld(dir string) []string { ps, _ := TakeHeldSession(dir); return ps }
+
+// TakeHeldSession is TakeHeld plus the session the prompts were typed in.
+func TakeHeldSession(dir string) (prompts []string, sid string) {
 	p := filepath.Join(dir, HeldFile)
 	tmp := p + ".taking"
 	if os.Rename(p, tmp) != nil {
-		return nil
+		return nil, ""
 	}
 	b, _ := os.ReadFile(tmp)
 	_ = os.Remove(tmp)
-	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
-		var s string
-		if line != "" && json.Unmarshal([]byte(line), &s) == nil {
-			out = append(out, s)
+		var e heldEntry
+		if line != "" && json.Unmarshal([]byte(line), &e) == nil {
+			prompts = append(prompts, e.Prompt)
+			sid = cmp.Or(e.SessionID, sid)
 		}
 	}
-	return out
+	return prompts, sid
 }
 
 // Seams for the process table.
@@ -239,12 +250,12 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 		if err := WriteSignal(dir, s); err != nil {
 			return 2, "switcch: couldn't hand that to switcch (" + err.Error() + ")"
 		}
-		return 2, "switcch: this chat may use the reserve until the limit resets — any held messages are sent now."
+		return 2, "switcch: asking to use the reserve for this chat…"
 	case PromptSubmitted:
 		// The account is at its own limit (a reserve): hold the message — never
 		// lose it — until the reset or "switcch use-reserve".
 		if acct, err := os.ReadFile(filepath.Join(dir, HoldFile)); err == nil {
-			if AppendHeld(dir, s.Prompt) == nil {
+			if AppendHeldFor(dir, s.SessionID, s.Prompt) == nil {
 				a := strings.TrimSpace(string(acct))
 				return 2, fmt.Sprintf(`switcch: %s is at its limit — message held. It's sent when %s resets, or now if you send "switcch use-reserve".`, a, a)
 			}

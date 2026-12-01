@@ -322,7 +322,8 @@ type chat struct {
 
 	// The reserve (see reserve.go).
 	holding       bool      // at the account's own limit: new messages are held
-	reserveUntil  time.Time // "switcch use-reserve": don't hold before this
+	reserveSlot   int       // "switcch use-reserve": this account may be used…
+	reserveUntil  time.Time // …past its limit until then
 	lastHoldCheck time.Time
 
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
@@ -442,6 +443,21 @@ func (c *chat) reload() {
 	c.o.Config = cfg
 	if len(pool) > 0 && pool[0].Slot == c.o.Pool[0].Slot {
 		c.o.Pool = pool
+		// The chat's own account, its target and its wait target are copies:
+		// refresh them so a new limit (or alias) applies right away.
+		for i := range pool {
+			switch pool[i].Slot {
+			case c.active.Slot:
+				c.active = pool[i]
+			}
+			if c.armedTo != nil && pool[i].Slot == c.armedTo.Slot {
+				c.armedTo = &c.o.Pool[i]
+			}
+			if !c.waitUntil.IsZero() && pool[i].Slot == c.waitFor.Slot {
+				c.waitFor = pool[i]
+			}
+		}
+		c.writeLabel()
 	}
 }
 
@@ -536,13 +552,6 @@ func (c *chat) tick() *move {
 			return &move{to: *tgt, limit: 100, manual: true}
 		} else {
 			notify("switcch", fmt.Sprintf("Can't move to %q: this chat can use %s.", s.Target, c.poolNames()))
-		}
-	}
-	// The user typed "switcch use-reserve".
-	if s, ok := take(c.sigDir, hooks.UseReserve); ok {
-		c.sid = cmp.Or(s.SessionID, c.sid)
-		if m := c.useReserve(now); m != nil {
-			return m
 		}
 	}
 	// A chat away from home: arm it to go back once home's limit has reset.
@@ -653,7 +662,8 @@ func (c *chat) tick() *move {
 		}
 		// A marker means another chat already hit the limit — that chat's limit
 		// notice covers it. Announce only a threshold crossing, once per launch.
-		if over && !byMarker && !c.announcedOver {
+		willHold := c.active.Limit > 0 && c.armedTo == nil && c.next(c.line()) == nil
+		if over && !byMarker && !c.announcedOver && !willHold {
 			c.announcedOver = true
 			pct := peak(reading)
 			win, _ := c.bindingWindow(c.active, c.lineFor(c.active))
@@ -669,6 +679,14 @@ func (c *chat) tick() *move {
 			c.announce("threshold", c.active, win, text)
 		}
 	}
+	// The user typed "switcch use-reserve" (handled after turn-end signals, so
+	// the chat's conversation state is current).
+	if s, ok := take(c.sigDir, hooks.UseReserve); ok {
+		c.sid = cmp.Or(s.SessionID, c.sid)
+		if m := c.useReserve(now, busy); m != nil {
+			return m
+		}
+	}
 	// The account's own limit: hold the chat's messages, or lift the hold.
 	if m := c.checkHold(now, busy); m != nil {
 		return m
@@ -681,7 +699,11 @@ func (c *chat) tick() *move {
 			to := c.waitFor
 			c.waitUntil = time.Time{}
 			_ = os.Remove(limitedMarker(c.mroot, to))
-			return &move{to: to, limit: 100, prompt: cfg.ResumeMessage, hasPrompt: true}
+			// An account still past its own limit (a reserve) isn't free: the
+			// hold covers the chat instead (its reset, or "switcch use-reserve").
+			if !c.holding && !c.pastOwnLimit(to, now) {
+				return &move{to: to, limit: 100, prompt: cfg.ResumeMessage, hasPrompt: true}
+			}
 		}
 	}
 	// 5. Optional: move an armed chat that has sat idle long enough.
@@ -819,11 +841,13 @@ func Run(ctx context.Context, o Options) error {
 				if e != nil && carried != "" && time.Since(movedAt) < earlyExit {
 					fmt.Fprintf(stderr, "\nswitcch: Claude exited right after this chat moved to %s, so your message may not have been sent. Here it is:\n\n%s\n\n", name(c.active), carried)
 				}
+				printHeld(sigDir)
 				return e
 			case s := <-term:
 				_ = cmd.Process.Signal(s)
 				<-exited
 				captureBack(c.active)
+				printHeld(sigDir)
 				if sig, ok := s.(syscall.Signal); ok {
 					return &ExitError{Code: 128 + int(sig)}
 				}
@@ -842,6 +866,9 @@ func Run(ctx context.Context, o Options) error {
 					m, nextEnv = mv, e
 				} else if mv.hasPrompt {
 					notify("switcch", "Couldn't deliver your message — please send it again: "+mv.prompt)
+				}
+				if m == nil && c.armedTo == nil && !c.returning {
+					_ = os.Remove(filepath.Join(sigDir, hooks.ArmedFile))
 				}
 			}
 		}
@@ -872,7 +899,8 @@ func Run(ctx context.Context, o Options) error {
 			}
 		}
 		// Messages held while the move was being made go along too.
-		if ps := hooks.TakeHeld(sigDir); len(ps) > 0 {
+		if ps, sid := hooks.TakeHeldSession(sigDir); len(ps) > 0 {
+			c.sid = cmp.Or(sid, c.sid)
 			if m.hasPrompt {
 				m.prompt += "\n\n" + strings.Join(ps, "\n\n")
 			} else {
@@ -899,8 +927,12 @@ func Run(ctx context.Context, o Options) error {
 		if m.model != "" {
 			c.model = m.model
 		}
-		args = relaunchArgs(o.ClaudeArgs, c.optSpec(), c.model, c.sid, msg)
-		if m.fresh && c.sid == "" { // nothing to continue: start the chat with the message
+		sid := c.sid
+		if m.fresh {
+			sid = "" // no conversation to resume (its only prompts were held)
+		}
+		args = relaunchArgs(o.ClaudeArgs, c.optSpec(), c.model, sid, msg)
+		if m.fresh { // start the chat with the message (--continue could pick up another chat)
 			args = slices.DeleteFunc(args, func(a string) bool { return a == "--continue" })
 		}
 		c.hasConversation = true // resumed, or the carried message starts it

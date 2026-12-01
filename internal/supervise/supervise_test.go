@@ -935,14 +935,20 @@ func TestWaitForResetIgnoresPastReset(t *testing.T) {
 func TestWaitForResetPinnedChatWithStaleReading(t *testing.T) {
 	// A pinned chat (pool of one) hits its limit while the cached reading is
 	// still 96%: it waits for that window's reset and resumes.
+	// The reset is timed from the hard limit (first event), not the test start.
+	resetAnchor.Store(0)
 	scriptedUsage = func(a account.Account) (usage.Usage, error) {
-		return usage.Usage{FiveHour: usage.Window{Utilization: 96, HasReset: true, ResetsAt: scriptStart.Add(3 * time.Minute)}}, nil
+		base := clock().Add(time.Hour)
+		if v := resetAnchor.Load(); v != 0 {
+			base = time.Unix(0, v)
+		}
+		return usage.Usage{FiveHour: usage.Window{Utilization: 96, HasReset: true, ResetsAt: base.Add(3 * time.Minute)}}, nil
 	}
 	t.Cleanup(func() { scriptedUsage = nil })
 	c := proactive()
 	c.Trigger = "reactive"
 	c.WaitForReset = true
-	l, _, _, _ := scripted(t, c, []account.Account{work}, nil, []step{{10 * time.Millisecond, hardLimit}})
+	l, _, _, _ := scripted(t, c, []account.Account{work}, nil, []step{{10 * time.Millisecond, first(hardLimit)}})
 	if len(l) != 2 || l[1].ConfigDir != "/profiles/work" {
 		t.Fatalf("pinned chat must wait and resume on work, got %+v", l)
 	}

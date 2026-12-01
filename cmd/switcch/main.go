@@ -267,7 +267,7 @@ func route(args []string) (command, error) {
 			c.clear = true
 			return c, nil
 		}
-		if v, err := strconv.ParseFloat(strings.TrimSuffix(args[2], "%"), 64); err != nil || v < 1 || v > 100 {
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(args[2], "%"), 64); err != nil || !(v >= 1 && v <= 100) { // also rejects NaN
 			return command{}, errors.New(u)
 		}
 		c.value = strings.TrimSuffix(args[2], "%")

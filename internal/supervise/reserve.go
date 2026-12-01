@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/00mkp/switcch/internal/account"
 	"github.com/00mkp/switcch/internal/hooks"
+	"github.com/00mkp/switcch/internal/usage"
 )
 
 // The reserve: an account with its own limit that a chat can't leave (pinned,
@@ -45,19 +47,52 @@ func (c *chat) unhold() {
 	c.writeLabel()
 }
 
-// release lifts the hold and delivers the held messages on to (nil: nothing
-// to do — no messages, same account).
+// pastOwnLimit: a has its own limit and a current reading at/over it — a
+// window whose reset has already passed doesn't count (a stale reading must not
+// hold a chat past the reset) — and this chat hasn't been given a's reserve.
+func (c *chat) pastOwnLimit(a account.Account, now time.Time) bool {
+	if a.Limit <= 0 || (c.reserveSlot == a.Slot && now.Before(c.reserveUntil)) {
+		return false
+	}
+	u, err := usageOf(a)
+	if err != nil {
+		return false
+	}
+	for _, w := range []usage.Window{u.FiveHour, u.SevenDay} {
+		if w.Utilization >= a.Limit && !(w.HasReset && !w.ResetsAt.After(now)) {
+			return true
+		}
+	}
+	return false
+}
+
+// release lifts the hold and delivers the held messages on to. With nothing
+// held, a chat bound elsewhere is armed instead, so it moves at its next
+// message rather than starting a turn nobody asked for.
 func (c *chat) release(to account.Account, returning bool) *move {
 	// Arm first: from here a new message is intercepted (and carried) rather
 	// than reaching a Claude about to be restarted.
 	_ = os.WriteFile(filepath.Join(c.sigDir, hooks.ArmedFile), []byte(name(to)), 0o600)
 	c.unhold()
-	return c.deliver(to, returning, hooks.TakeHeld(c.sigDir))
+	ps, sid := hooks.TakeHeldSession(c.sigDir)
+	c.sid = cmp.Or(sid, c.sid)
+	if len(ps) == 0 && to.Slot != c.active.Slot {
+		for i := range c.o.Pool {
+			if c.o.Pool[i].Slot == to.Slot {
+				c.armedTo, c.armedLim = &c.o.Pool[i], c.line()
+			}
+		}
+		c.returning = returning
+		return nil
+	}
+	return c.deliver(to, returning, ps)
 }
 
 func (c *chat) deliver(to account.Account, returning bool, prompts []string) *move {
 	if len(prompts) == 0 && to.Slot == c.active.Slot {
-		_ = os.Remove(filepath.Join(c.sigDir, hooks.ArmedFile))
+		if c.armedTo == nil && !c.returning {
+			_ = os.Remove(filepath.Join(c.sigDir, hooks.ArmedFile))
+		}
 		return nil
 	}
 	m := &move{to: to, limit: c.line(), fresh: !c.hasConversation}
@@ -71,25 +106,36 @@ func (c *chat) deliver(to account.Account, returning bool, prompts []string) *mo
 }
 
 // useReserve: the user typed "switcch use-reserve" in this chat.
-func (c *chat) useReserve(now time.Time) *move {
+func (c *chat) useReserve(now time.Time, busy bool) *move {
 	if !c.holding {
-		notify("switcch", fmt.Sprintf("This chat isn't holding — %s is under its limit.", name(c.active)))
+		msg := fmt.Sprintf("This chat isn't being held — %s is under its limit.", name(c.active))
+		if c.active.Limit <= 0 {
+			msg = fmt.Sprintf("%s has no limit set (switcch limit), so there's no reserve to use.", name(c.active))
+		}
+		notify("switcch", msg)
 		return nil
 	}
 	at, _ := c.bindingWindow(c.active, c.active.Limit)
 	if !at.After(now) {
 		at = now.Add(limitedTTL)
 	}
-	c.reserveUntil = at
+	c.reserveSlot, c.reserveUntil = c.active.Slot, at
+	if busy || c.backgroundWork() {
+		c.unhold() // the held messages follow once the running work is done
+		return nil
+	}
 	return c.release(c.active, false)
 }
 
 // checkHold (once per usage poll) holds a chat whose account is at its own
 // limit with nowhere to go, and lifts the hold once there's room again.
 func (c *chat) checkHold(now time.Time, busy bool) *move {
-	if !c.holding {
-		// A message that slipped into the held list as a hold lifted.
-		if ps := hooks.TakeHeld(c.sigDir); len(ps) > 0 {
+	safe := !busy && !c.backgroundWork()
+	if !c.holding && safe {
+		// Messages left in the held list (use-reserve mid-turn, or one that
+		// slipped in as a hold lifted).
+		if ps, sid := hooks.TakeHeldSession(c.sigDir); len(ps) > 0 {
+			c.sid = cmp.Or(sid, c.sid)
 			return c.deliver(c.active, false, ps)
 		}
 	}
@@ -98,34 +144,33 @@ func (c *chat) checkHold(now time.Time, busy bool) *move {
 	}
 	c.lastHoldCheck = time.Now()
 	a := c.active
-	if a.Limit <= 0 { // no limit (or cleared while running)
-		if c.holding {
-			return c.release(a, false)
-		}
-		return nil
-	}
-	u, err := usageOf(a)
-	if err != nil {
-		return nil
-	}
-	over := peak(u) >= a.Limit && now.After(c.reserveUntil)
+	over := c.pastOwnLimit(a, now)
 	if !c.holding {
 		if over && c.armedTo == nil && c.next(c.line()) == nil {
 			c.hold()
 		}
 		return nil
 	}
-	if busy {
-		return nil // a turn that started before the hold finishes first
+	if !safe {
+		return nil // a turn (or background work) that started before the hold finishes first
 	}
 	switch {
-	case !over:
+	case !over: // reset, limit raised or cleared
 		return c.release(a, false)
 	case c.away != nil && c.homeReady(now):
 		return c.release(c.home(), true)
 	}
-	if tgt := c.next(c.line()); tgt != nil {
-		return c.release(*tgt, false)
+	if c.o.Config.Mode != "advisory" { // advisory: the user moves it ("switcch move")
+		if tgt := c.next(c.line()); tgt != nil {
+			return c.release(*tgt, false)
+		}
 	}
 	return nil
+}
+
+// printHeld shows messages still held when the chat ends, so none is lost.
+func printHeld(sigDir string) {
+	if ps := hooks.TakeHeld(sigDir); len(ps) > 0 {
+		fmt.Fprintf(stderr, "\nswitcch: these messages were held (the account was at its limit) and not sent:\n\n%s\n\n", strings.Join(ps, "\n\n"))
+	}
 }

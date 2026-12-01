@@ -94,8 +94,8 @@ switcch limit work 95       # work chats move on at 95%
 switcch limit personal 90   # keep the last 10% of personal in reserve
 ```
 
-- **Chats leave an account at its limit**, and **no chat moves onto an account past its limit**, so work chats failing over can't eat personal's reserve.
-- **Nowhere to go?** A chat on an account at its limit (a pinned chat, or one whose other accounts are full too) **holds**: a running turn always finishes, but your next messages are held rather than sent, with a note in the chat, one notification, and `(at limit)` in the status line. Held messages are kept, and sent in order when the account resets or another account in the chat's list has room.
+- **Chats leave an account at its limit**, and switcch never moves a chat onto an account past its limit (only you can, with `switcch move <account>`), so work chats failing over can't eat personal's reserve.
+- **Nowhere to go?** A chat on an account at its limit (a pinned chat, or one whose other accounts are full too) **holds**: a running turn always finishes, but your next messages are held rather than sent, with a note in the chat, one notification, and `(at limit)` in the status line. Held messages are kept, and sent in order when the account resets or another account in the chat's list has room (in advisory mode, `switcch move` it yourself). If you quit while messages are held, switcch prints them so nothing is lost.
 - **Need it anyway?** Send `switcch use-reserve` as your message in that chat. That one chat may use the reserve until the account resets, and its held messages are sent now; other chats stay held.
 
 `switcch accounts` shows each account's limit. Running chats pick up changes within about a minute.
