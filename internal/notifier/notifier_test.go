@@ -18,19 +18,40 @@ type call struct {
 }
 
 type recorder struct {
-	mu    sync.Mutex
-	calls []call
+	mu       sync.Mutex
+	calls    []call
+	iconFail bool
+}
+
+func (r *recorder) index(n string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, c := range r.calls {
+		if filepath.Base(c.name) == n {
+			return i
+		}
+	}
+	return -1
 }
 
 func (r *recorder) run(ctx context.Context, name string, args ...string) error {
 	r.mu.Lock()
 	r.calls = append(r.calls, call{name, args})
 	r.mu.Unlock()
-	if name == "swiftc" { // pretend to compile: create the -o target
+	switch filepath.Base(name) {
+	case "swiftc", "iconutil": // pretend to build: create the -o target
+		if filepath.Base(name) == "iconutil" && r.iconFail {
+			return errors.New("iconutil failed")
+		}
 		for i, a := range args {
 			if a == "-o" && i+1 < len(args) {
 				_ = os.WriteFile(args[i+1], []byte("bin"), 0o755)
 			}
+		}
+	case "make-icon": // the icon tool renders an .iconset dir
+		if len(args) == 1 {
+			_ = os.MkdirAll(args[0], 0o755)
+			_ = os.WriteFile(filepath.Join(args[0], "icon_16x16.png"), []byte("png"), 0o644)
 		}
 	}
 	return nil
@@ -192,5 +213,49 @@ func TestStatus(t *testing.T) {
 	}
 	if s, err := Status(); err != nil || s != "denied" {
 		t.Fatalf("status = %q %v", s, err)
+	}
+}
+
+func TestInstallAddsIcon(t *testing.T) {
+	r := &recorder{}
+	seams(t, r, true)
+	for i := 0; i < 2; i++ { // re-running setup keeps the icon
+		if err := Install("v0.1.4"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(AppPath(), "Contents", "Resources", "switcch.icns")); err != nil {
+		t.Fatal("the icon must be in Contents/Resources/switcch.icns")
+	}
+	plist, _ := os.ReadFile(filepath.Join(AppPath(), "Contents", "Info.plist"))
+	if !strings.Contains(string(plist), "<key>CFBundleIconFile</key><string>switcch</string>") {
+		t.Fatalf("Info.plist must name the icon:\n%s", plist)
+	}
+	if ic, cs := r.index("iconutil"), r.index("codesign"); ic < 0 || cs < ic {
+		t.Fatal("the icon must be in place before the app is signed")
+	}
+	if len(r.named("lsregister")) != 2 {
+		t.Fatal("setup must re-register the app so Notification Center picks up the icon")
+	}
+	if !IconInstalled {
+		t.Fatal("IconInstalled must report the icon")
+	}
+}
+
+func TestInstallSurvivesIconFailure(t *testing.T) {
+	r := &recorder{iconFail: true}
+	seams(t, r, true)
+	if err := Install("v0.1.4"); err != nil {
+		t.Fatalf("an icon problem must never fail the install: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(AppPath(), "Contents", "MacOS", "switcch-notify")); err != nil {
+		t.Fatal("the notifier must still be installed")
+	}
+	plist, _ := os.ReadFile(filepath.Join(AppPath(), "Contents", "Info.plist"))
+	if strings.Contains(string(plist), "CFBundleIconFile") {
+		t.Fatal("no icon ⇒ no CFBundleIconFile")
+	}
+	if IconInstalled {
+		t.Fatal("IconInstalled must be false")
 	}
 }

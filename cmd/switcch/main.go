@@ -328,6 +328,14 @@ func versionString(info *debug.BuildInfo, ldflag string) string {
 	return "dev"
 }
 
+// iconNote says when the notifier was installed without its icon.
+func iconNote(installed bool) string {
+	if installed {
+		return ""
+	}
+	return "(The notifier was installed without its icon — notifications still work.)"
+}
+
 // setupNotifierMessage reports how switcch's notifications will arrive after setup.
 func setupNotifierMessage(installErr error, status string, statusErr error) string {
 	switch {
@@ -522,6 +530,11 @@ func run(args []string) error {
 			st, serr = notifier.Status()
 		}
 		fmt.Println(setupNotifierMessage(ierr, st, serr))
+		if ierr == nil {
+			if n := iconNote(notifier.IconInstalled); n != "" {
+				fmt.Println(n)
+			}
+		}
 		return nil
 	case "notify-test":
 		st, err := notifier.Status()

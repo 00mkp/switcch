@@ -470,3 +470,12 @@ func TestSetupNotifierMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestIconNote(t *testing.T) {
+	if n := iconNote(false); !strings.Contains(n, "without its icon") {
+		t.Fatalf("iconNote(false) = %q", n)
+	}
+	if n := iconNote(true); n != "" {
+		t.Fatalf("iconNote(true) = %q", n)
+	}
+}

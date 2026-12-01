@@ -20,6 +20,11 @@ import (
 //go:embed switcch-notify.swift
 var swiftSource []byte
 
+//go:embed make-icon.swift
+var iconSource []byte
+
+const lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
 const (
 	bundleID = "io.github.00mkp.switcch"
 	exeName  = "switcch-notify"
@@ -48,6 +53,9 @@ func Status() (string, error) {
 	b, err := output(ctx, exePath(), "--status")
 	return strings.TrimSpace(string(b)), err
 }
+
+// IconInstalled reports whether the last Install added the app icon.
+var IconInstalled bool
 
 // AppPath is where the helper app lives.
 func AppPath() string {
@@ -93,9 +101,6 @@ func Install(version string) error {
 	if err := os.MkdirAll(filepath.Join(stage, "Contents", "MacOS"), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(stage, "Contents", "Info.plist"), []byte(infoPlist(version)), 0o644); err != nil {
-		return err
-	}
 	arch := "arm64"
 	if runtime.GOARCH == "amd64" {
 		arch = "x86_64"
@@ -106,6 +111,12 @@ func Install(version string) error {
 	if err := run(ctx, "swiftc", "-O", "-target", arch+"-apple-macos13.0", "-o", exe, src); err != nil {
 		return fmt.Errorf("building the notifier failed: %w", err)
 	}
+	// The icon is a nice-to-have: any trouble drawing it leaves the notifier
+	// working, just without an icon.
+	IconInstalled = buildIcon(ctx, tmp, stage, arch) == nil
+	if err := os.WriteFile(filepath.Join(stage, "Contents", "Info.plist"), []byte(infoPlist(version, IconInstalled)), 0o644); err != nil {
+		return err
+	}
 	if err := run(ctx, "codesign", "--force", "--sign", "-", "--identifier", bundleID, stage); err != nil {
 		return fmt.Errorf("signing the notifier failed: %w", err)
 	}
@@ -114,13 +125,42 @@ func Install(version string) error {
 		return err
 	}
 	ok = true
+	// Tell LaunchServices about the (new) app so Notification Center shows its
+	// current icon rather than a cached one.
+	_ = run(ctx, lsregister, "-f", final)
 	// Ask now, so the permission prompt appears at setup, not mid-chat. macOS
 	// only asks when the helper is launched as an app (via LaunchServices).
 	_ = run(ctx, "open", "-W", "-g", "-n", final, "--args", "--authorize")
 	return nil
 }
 
-func infoPlist(version string) string {
+// buildIcon compiles and runs the icon tool and packs its .iconset into
+// <stage>/Contents/Resources/switcch.icns.
+func buildIcon(ctx context.Context, tmp, stage, arch string) error {
+	src := filepath.Join(tmp, "make-icon.swift")
+	if err := os.WriteFile(src, iconSource, 0o600); err != nil {
+		return err
+	}
+	tool := filepath.Join(tmp, "make-icon")
+	if err := run(ctx, "swiftc", "-O", "-target", arch+"-apple-macos13.0", "-o", tool, src); err != nil {
+		return err
+	}
+	set := filepath.Join(tmp, "switcch.iconset")
+	if err := run(ctx, tool, set); err != nil {
+		return err
+	}
+	res := filepath.Join(stage, "Contents", "Resources")
+	if err := os.MkdirAll(res, 0o755); err != nil {
+		return err
+	}
+	return run(ctx, "iconutil", "-c", "icns", set, "-o", filepath.Join(res, "switcch.icns"))
+}
+
+func infoPlist(version string, icon bool) string {
+	iconKey := ""
+	if icon {
+		iconKey = "\n\t<key>CFBundleIconFile</key><string>switcch</string>"
+	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -134,7 +174,7 @@ func infoPlist(version string) string {
 	<key>CFBundleShortVersionString</key><string>` + version + `</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
-	<key>LSUIElement</key><true/>
+	<key>LSUIElement</key><true/>` + iconKey + `
 </dict>
 </plist>
 `
