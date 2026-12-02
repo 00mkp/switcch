@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -54,6 +55,15 @@ var alwaysShared = map[string]bool{"projects": true, "history.jsonl": true, "set
 func SyncShared(profileDir, claudeHome string) error {
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return err
+	}
+	// Chats launching, moving and hot-upgrading at once sync the same profile:
+	// one at a time.
+	if f, err := os.OpenFile(filepath.Join(profileDir, ".switcch-share.lock"), os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) == nil {
+			defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }()
+		} else {
+			f.Close()
+		}
 	}
 	linked := []string{}
 	for _, name := range SharedItems {

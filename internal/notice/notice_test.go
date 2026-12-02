@@ -107,3 +107,22 @@ func TestPostSurvivesBadStateFile(t *testing.T) {
 		t.Fatal("an unwritable dir: still notify (a duplicate beats silence)")
 	}
 }
+
+// Readings of the same window report its reset a few µs apart (computed per
+// request): still one event.
+func TestSameWindowDespiteJitter(t *testing.T) {
+	root := t.TempDir()
+	n := 0
+	send := func(_, _, _, _ string) { n++ }
+	w := time.Date(2026, 12, 2, 22, 29, 59, 663396000, time.UTC)
+	for _, d := range []time.Duration{0, 3 * time.Microsecond, -time.Second, 2 * time.Minute} {
+		Post(root, Event{Key: "moved:1:2", Window: w.Add(d), Text: "x"}, send)
+	}
+	if n != 1 {
+		t.Fatalf("one window, one notification — got %d", n)
+	}
+	Post(root, Event{Key: "moved:1:2", Window: w.Add(5 * time.Hour), Text: "x"}, send)
+	if n != 2 {
+		t.Fatal("the next window is a new event")
+	}
+}

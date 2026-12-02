@@ -10,6 +10,7 @@ package supervise
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"github.com/00mkp/switcch/internal/event"
 	"github.com/00mkp/switcch/internal/hooks"
 	"github.com/00mkp/switcch/internal/launch"
+	"github.com/00mkp/switcch/internal/profile"
 	"github.com/00mkp/switcch/internal/session"
 	"github.com/00mkp/switcch/internal/usage"
 )
@@ -410,6 +412,7 @@ type chat struct {
 	upgrade          chan upgradeCheck // a compatibility check in flight
 	lastCutCheck     time.Time         // turnOverrun: last check of a running turn
 	hot              bool              // the active account is near its line (faster checks)
+	manualStay       bool              // moved here by hand: no early (prepare-zone) move
 	upgradeFails     int               // checks of the current candidate that errored
 
 	reports         []pendingReport // counts to report once they settle (announce.go)
@@ -429,6 +432,7 @@ type move struct {
 	fromModel string // …because this model hit its cap
 	fresh     bool   // no conversation yet: start one with the prompt (no --continue)
 	quiet     bool   // reopen the conversation with no message (no turn)
+	cut       bool   // stops a running turn (turnOverrun)
 	holdNote  string // a stopped turn with nowhere to go: hold, with this note held
 }
 
@@ -543,6 +547,35 @@ func (c *chat) next(limit float64) *account.Account {
 	return next(c.o.Pool, c.active, usageOf, limit, c.skip)
 }
 
+// claudeState is Claude's own state for the chat — "idle", "busy", … and its
+// session — from <config dir>/sessions/<pid>.json (ok=false: unknown).
+// Unlike switcch's busy marker it's right after an Esc (no Stop hook fires)
+// and for turns started by another chat's message (no prompt hook).
+var claudeState = func(a account.Account, pid int) (status, sid string, ok bool) {
+	b, err := os.ReadFile(filepath.Join(profile.Dir(a), "sessions", strconv.Itoa(pid)+".json"))
+	if err != nil {
+		return "", "", false
+	}
+	var s struct {
+		Status    string `json:"status"`
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(b, &s) != nil || s.Status == "" {
+		return "", "", false
+	}
+	return s.Status, s.SessionID, true
+}
+
+// running: a turn is in progress — by Claude's own account when known, else
+// by switcch's busy marker.
+func (c *chat) running(busy bool) bool {
+	if st, sid, ok := claudeState(c.active, c.pid); ok {
+		c.sid = cmp.Or(sid, c.sid)
+		return st != "idle"
+	}
+	return busy
+}
+
 // fastPoll: how often usage is checked once an account is near its line.
 var fastPoll = 15 * time.Second
 
@@ -558,7 +591,8 @@ func (c *chat) pollEvery() time.Duration {
 
 // setHot records whether the active account is within 10 points of its line.
 func (c *chat) setHot(u usage.Usage) {
-	c.hot = c.hasLine(c.active) && peakNow(u, clock()) >= c.lineFor(c.active)-10
+	// (Not while holding: the hold waits for a reset, nothing to catch early.)
+	c.hot = !c.holding && c.hasLine(c.active) && peakNow(u, clock()) >= c.lineFor(c.active)-10
 	hotSlots.Store(c.active.Slot, c.hot)
 }
 
@@ -719,6 +753,7 @@ func (c *chat) tick() *move {
 		busy = true
 		c.sid = cmp.Or(strings.TrimSpace(string(b)), c.sid) // the hook records the session
 	}
+	turn := c.running(busy) // a turn is in progress (Claude's own state when known)
 	if busy && c.baseline == nil {
 		c.baseline = map[int]bool{}
 		for _, p := range childrenOf(c.pid) {
@@ -737,7 +772,7 @@ func (c *chat) tick() *move {
 			}
 		}
 	}
-	if busy {
+	if turn {
 		c.idle = now
 	}
 	// 4. Arming: another chat hit a hard limit on this account (a marker newer
@@ -753,7 +788,11 @@ func (c *chat) tick() *move {
 			// From the prepare line on, chats move at their next safe point.
 			if u, err := usageOf(c.active); err == nil {
 				c.setHot(u)
-				if peakNow(u, now) >= c.leaveLine(c.active) {
+				leave := c.leaveLine(c.active)
+				if c.manualStay {
+					leave = c.lineFor(c.active) // moved here by hand: stays until the actual limit
+				}
+				if peakNow(u, now) >= leave {
 					over, lim, reading = true, soft, u
 				}
 			}
@@ -784,17 +823,17 @@ func (c *chat) tick() *move {
 	// the chat's conversation state is current).
 	if s, ok := take(c.sigDir, hooks.UseReserve); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)
-		if m := c.useReserve(now, busy); m != nil {
+		if m := c.useReserve(now, turn); m != nil {
 			return m
 		}
 	}
 	// The account's own limit: hold the chat's messages, or lift the hold.
-	if m := c.checkHold(now, busy); m != nil {
+	if m := c.checkHold(now, turn); m != nil {
 		return m
 	}
 	// turnOverrun: a running turn that took its account past the limit (plus
 	// the allowed margin) is stopped and continued elsewhere — or held.
-	if m := c.checkCut(now, busy); m != nil {
+	if m := c.checkCut(now, turn); m != nil {
 		return m
 	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
@@ -819,7 +858,7 @@ func (c *chat) tick() *move {
 	if c.armedAt.After(idleSince) {
 		idleSince = c.armedAt
 	}
-	if c.armedTo != nil && (auto || c.returning) && !busy && c.sid != "" && cfg.IdleMove > 0 &&
+	if c.armedTo != nil && (auto || c.returning) && !turn && c.sid != "" && cfg.IdleMove > 0 &&
 		now.Sub(idleSince) >= time.Duration(cfg.IdleMove)*time.Minute && !c.backgroundWork() {
 		if tgt := c.retarget(); tgt != nil {
 			return &move{to: *tgt, limit: c.armedLim, quiet: true}
@@ -850,7 +889,9 @@ func (c *chat) commit(m *move) ([]string, bool) {
 			m.to = *tgt
 			continue
 		}
-		if !m.hasPrompt {
+		if !m.hasPrompt || m.cut {
+			// (A stopped turn isn't restarted on the account it had to leave:
+			// it carries on, and the next check holds it or finds a target.)
 			c.disarm()
 			if m.hard {
 				c.emit(event.PoolExhausted, c.active)
@@ -1032,7 +1073,7 @@ func Run(ctx context.Context, o Options) error {
 				if mv == nil {
 					// A new switcch is installed: hand this chat over at a quiet
 					// moment (no turn running). Claude keeps running.
-					if !exists(filepath.Join(sigDir, hooks.BusyFile)) {
+					if !c.running(exists(filepath.Join(sigDir, hooks.BusyFile))) {
 						if exe, ok := c.upgradeReady(); ok && len(exited) == 0 { // Claude still running
 							if h, err := c.handoff(exe); err == nil {
 								handedOver = true
@@ -1054,9 +1095,29 @@ func Run(ctx context.Context, o Options) error {
 			}
 		}
 
-		// Arm before stopping, so a message typed while Claude shuts down is
-		// blocked by the hook and handed over rather than lost.
-		_ = os.WriteFile(filepath.Join(sigDir, hooks.ArmedFile), []byte(name(m.to)), 0o600)
+		// A stopped turn that has just finished on its own needs no "continue"
+		// note: reopen quietly instead (and hold without one).
+		if m.cut && !c.running(exists(filepath.Join(sigDir, hooks.BusyFile))) {
+			if m.holdNote != "" {
+				m.holdNote = "\x00" // hold, no note
+			} else {
+				m.prompt, m.hasPrompt, m.quiet = "", false, true
+			}
+		}
+		if m.holdNote != "" {
+			// Holding: messages typed while Claude shuts down are held, after
+			// the note to continue.
+			if m.holdNote != "\x00" {
+				_ = hooks.AppendHeldFor(sigDir, c.sid, m.holdNote)
+			}
+			if !c.holding {
+				c.hold()
+			}
+		} else {
+			// Arm before stopping, so a message typed while Claude shuts down is
+			// blocked by the hook and handed over rather than lost.
+			_ = os.WriteFile(filepath.Join(sigDir, hooks.ArmedFile), []byte(name(m.to)), 0o600)
+		}
 		if m.to.Slot != c.active.Slot {
 			fmt.Fprintf(stderr, "\nswitcch: moving this chat %s → %s…\n", name(c.active), name(m.to))
 		}
@@ -1073,19 +1134,14 @@ func Run(ctx context.Context, o Options) error {
 				wl = c.leaveLine(c.active)
 			}
 			win, _ := c.bindingWindow(c.active, wl)
-			c.announceMove(c.active, m.to, win)
+			c.announceMove(c.active, m.to, win, m.limit < 0 && !m.cut)
 		}
 		stopChild(proc, exited)
 		if m.holdNote != "" {
-			// A stopped turn with nowhere to go: hold. The note to continue (and
-			// anything typed meanwhile) waits as held messages; Claude reopens
-			// quietly.
-			_ = hooks.AppendHeldFor(sigDir, c.sid, m.holdNote)
+			// A stopped turn with nowhere to go: held (note and messages queued
+			// before the stop); Claude reopens quietly.
 			if s, ok := takeIntercept(sigDir); ok {
 				_ = hooks.AppendHeldFor(sigDir, cmp.Or(s.SessionID, c.sid), s.Prompt)
-			}
-			if !c.holding {
-				c.hold()
 			}
 		} else {
 			if s, ok := takeIntercept(sigDir); ok {
@@ -1123,6 +1179,7 @@ func Run(ctx context.Context, o Options) error {
 		}
 		c.arrived(m, leave)
 		c.returning = false
+		c.manualStay = m.manual && m.to.Slot != c.active.Slot
 		if m.to.Slot != c.active.Slot { // new account: its own model allowances
 			c.model, c.triedModels = "", map[string]bool{}
 		}

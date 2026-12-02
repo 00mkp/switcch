@@ -269,6 +269,14 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 		recordSession, chatsOn, share = o10, o11, o13
 	})
 	share = func(account.Account) error { return nil }
+	o14 := claudeState
+	t.Cleanup(func() { claudeState = o14 })
+	claudeState = func(a account.Account, pid int) (string, string, bool) {
+		if scriptedState != nil {
+			return scriptedState(a, pid)
+		}
+		return "", "", false // unknown: the busy marker decides
+	}
 	// Never touch the real registry; a test may watch the records via testRecord.
 	o12 := usageFresh
 	t.Cleanup(func() { usageFresh = o12 })
@@ -589,12 +597,13 @@ var (
 	scriptedAct      string // fake claude behaviour ("" = block on the first launch only)
 	scriptedWait     string // fake claude lifetime ("" = 700ms)
 	scriptedReload   func() (config.Config, []account.Account, bool, error)
-	scriptedLog      string                          // launches log of the current scripted run
-	scriptedReadAt   func(account.Account) time.Time // when the (cached) reading was taken
-	scriptedIDs      []string                        // notification ids sent in the last scripted run(s)
-	scriptStart      time.Time                       // the scripted run's fake-clock origin
-	scriptedExe      string                          // the "installed switcch" (hot upgrade); "" = off
-	scriptedHandoffs atomic.Int32                    // hot upgrades in the current scripted run
+	scriptedLog      string                                            // launches log of the current scripted run
+	scriptedReadAt   func(account.Account) time.Time                   // when the (cached) reading was taken
+	scriptedIDs      []string                                          // notification ids sent in the last scripted run(s)
+	scriptStart      time.Time                                         // the scripted run's fake-clock origin
+	scriptedExe      string                                            // the "installed switcch" (hot upgrade); "" = off
+	scriptedState    func(account.Account, int) (string, string, bool) // Claude's own state for the chat
+	scriptedHandoffs atomic.Int32                                      // hot upgrades in the current scripted run
 )
 
 func busy(dir string) { _ = os.WriteFile(filepath.Join(dir, hooks.BusyFile), nil, 0o600) }

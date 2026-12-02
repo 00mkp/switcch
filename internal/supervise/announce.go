@@ -89,14 +89,18 @@ func (c *chat) announce(kind string, a account.Account, window time.Time, text s
 // announceMove: one notification when chats start moving off a full account
 // (the first chat to move posts it; the rest don't — macOS shows a new banner
 // for every post, even one that replaces the last).
-func (c *chat) announceMove(from, to account.Account, window time.Time) {
+func (c *chat) announceMove(from, to account.Account, window time.Time, early bool) {
 	if c.o.Config.Notify == "off" {
 		return
+	}
+	state := "is full"
+	if early {
+		state = "is near its limit" // its prepare zone
 	}
 	notice.Post(c.mroot, notice.Event{
 		Key:    fmt.Sprintf("moved:%d:%d", from.Slot, to.Slot),
 		Window: window,
-		Text:   fmt.Sprintf("%s is full — its chats are continuing on %s (same conversations).", name(from), name(to)),
+		Text:   fmt.Sprintf("%s %s — its chats are continuing on %s (same conversations).", name(from), state, name(to)),
 		Thread: name(from),
 	}, send)
 }

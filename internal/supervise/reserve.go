@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,10 +83,11 @@ func (c *chat) release(to account.Account, returning bool) *move {
 	if len(ps) == 0 && to.Slot != c.active.Slot {
 		for i := range c.o.Pool {
 			if c.o.Pool[i].Slot == to.Slot {
-				c.armedTo, c.armedLim = &c.o.Pool[i], c.line()
+				c.armedTo, c.armedLim, c.armedAt = &c.o.Pool[i], soft, clock()
 			}
 		}
 		c.returning = returning
+		c.writeLabel()
 		return nil
 	}
 	return c.deliver(to, returning, ps)
@@ -173,7 +175,8 @@ func (c *chat) checkHold(now time.Time, busy bool) *move {
 
 // printHeld shows messages still held when the chat ends, so none is lost.
 func printHeld(sigDir string) {
-	if ps := hooks.TakeHeld(sigDir); len(ps) > 0 {
+	ps := slices.DeleteFunc(hooks.TakeHeld(sigDir), func(p string) bool { return strings.HasPrefix(p, "[switcch] ") })
+	if len(ps) > 0 {
 		fmt.Fprintf(stderr, "\nswitcch: these messages were held (the account was at its limit) and not sent:\n\n%s\n\n", strings.Join(ps, "\n\n"))
 	}
 }
@@ -206,11 +209,11 @@ func (c *chat) checkCut(now time.Time, busy bool) *move {
 	note := fmt.Sprintf("[switcch] Your last turn was stopped at %s's %g%% limit — continue where you left off.", name(a), line)
 	if c.o.Config.Mode != "advisory" {
 		if tgt := c.next(soft); tgt != nil {
-			return &move{to: *tgt, limit: soft, prompt: note, hasPrompt: true}
+			return &move{to: *tgt, limit: soft, prompt: note, hasPrompt: true, cut: true}
 		}
 	}
 	if a.Limit > 0 {
-		return &move{to: a, limit: soft, quiet: true, holdNote: note}
+		return &move{to: a, limit: soft, quiet: true, holdNote: note, cut: true}
 	}
 	return nil // no limit of its own to hold at: the turn finishes
 }

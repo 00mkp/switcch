@@ -87,8 +87,14 @@ func same(old entry, window time.Time) bool {
 	if window.IsZero() || old.Window.IsZero() {
 		return window.IsZero() && old.Window.IsZero() && now().Sub(old.At) < unknownWindowTTL
 	}
-	return old.Window.Equal(window)
+	// The same window, read at different times: the reported reset moves by
+	// microseconds to seconds between readings.
+	d := old.Window.Sub(window)
+	return d < sameWindow && d > -sameWindow
 }
+
+// sameWindow: resets this close together belong to one usage window.
+const sameWindow = 10 * time.Minute
 
 // update runs fn on the state under the lock; fn returns whether to save.
 func update(root string, fn func(map[string]entry) bool) error {

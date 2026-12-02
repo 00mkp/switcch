@@ -127,7 +127,7 @@ func TestHandoffStateCoversChat(t *testing.T) {
 		away: &away{window: "weekly", resetsAt: ts, since: ts, sticky: true}, returning: true, announcedOver: true,
 		holding: true, reserveSlot: 2, reserveUntil: ts, waitUntil: ts, waitSince: ts, waitFor: work,
 		hasConversation: true, started: ts, cwd: "/x", recordedSid: "r", recordedFor: 2,
-		armedLim: 95, armedAt: ts, idle: ts, baseline: map[int]bool{7: true}, carried: "msg", movedAt: ts}
+		armedLim: 95, armedAt: ts, manualStay: true, idle: ts, baseline: map[int]bool{7: true}, carried: "msg", movedAt: ts}
 	c.armedTo = &c.o.Pool[1]
 	st := c.save()
 	d := &chat{o: Options{Pool: pool, Config: config.Defaults()}}

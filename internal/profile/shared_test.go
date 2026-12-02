@@ -325,3 +325,20 @@ func TestSyncSharedSharesSessions(t *testing.T) {
 		t.Fatal("a running chat's registration is kept (merged into the shared folder)")
 	}
 }
+
+// Many chats launching or upgrading at once sync the same profile together.
+func TestSyncSharedConcurrent(t *testing.T) {
+	home, prof := t.TempDir(), t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, "skills"), 0o700)
+	_ = os.MkdirAll(filepath.Join(prof, "sessions"), 0o700)
+	_ = os.WriteFile(filepath.Join(prof, "sessions", "1.json"), []byte("{}"), 0o600)
+	errs := make(chan error, 12)
+	for i := 0; i < 12; i++ {
+		go func() { errs <- SyncShared(prof, home) }()
+	}
+	for i := 0; i < 12; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent sync: %v", err)
+		}
+	}
+}

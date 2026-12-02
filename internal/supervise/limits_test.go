@@ -147,3 +147,65 @@ func TestMarkedChatShowsItsTargetInTheStatusLine(t *testing.T) {
 		t.Fatalf("label while waiting to move: %q", label)
 	}
 }
+
+// claudeSays stubs Claude's own state for the chat (its sessions/<pid>.json).
+func claudeSays(t *testing.T, st *atomic.Value) {
+	t.Cleanup(func() { scriptedState = nil })
+	scriptedState = func(account.Account, int) (string, string, bool) {
+		v, _ := st.Load().(string)
+		return v, "sid-1", v != ""
+	}
+}
+
+// Esc: Claude fires no Stop hook, so switcch's busy marker stays — but Claude
+// itself says idle. An interrupted chat must never be "stopped and told to
+// continue" the work the user stopped.
+func TestInterruptedChatIsNeverCut(t *testing.T) {
+	var st atomic.Value
+	st.Store("idle")
+	claudeSays(t, &st)
+	l, _, _, _ := scripted(t, withRules(), []account.Account{limited(work, 95), personal}, map[int]float64{1: 97},
+		[]step{{10 * time.Millisecond, busySid}, {0, after(300, func(string) {})}})
+	for _, r := range l[1:] {
+		if _, msg, ok := resumeOf(r.Args); ok && strings.Contains(msg, "continue where you left off") {
+			t.Fatalf("an interrupted (idle) chat was told to continue: %q", r.Args)
+		}
+	}
+}
+
+// A turn started by another chat's message (no prompt hook, so no busy
+// marker): Claude says busy — an idle move must not kill it.
+func TestTurnFromAnotherChatBlocksIdleMove(t *testing.T) {
+	var st atomic.Value
+	st.Store("busy")
+	claudeSays(t, &st)
+	c := withRules()
+	c.TurnOverrun = "off"
+	scriptedArgs = []string{"--resume", "sid-1"} // a known conversation, no prompt hook ever fires
+	t.Cleanup(func() { scriptedArgs = nil })
+	during := -1
+	l, _, _, _ := scripted(t, c, []account.Account{limited(work, 95), personal}, map[int]float64{1: 92},
+		[]step{{0, after(400, func(string) { during = countLines(scriptedLog); st.Store("idle") })},
+			{0, when(launched(2), after(50, func(string) {}))}})
+	if during != 1 {
+		t.Fatalf("Claude busy: no idle move (launches during the turn: %d)", during)
+	}
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("once Claude is idle, the idle move happens: %+v", l)
+	}
+}
+
+// A chat you moved yourself onto an account inside its prepare zone stays
+// there until that account reaches its actual limit.
+func TestManualMoveIntoPrepareZoneStays(t *testing.T) {
+	scriptedAct, scriptedWait = "block-always", "1s" // the chat lives on after the move
+	t.Cleanup(func() { scriptedAct, scriptedWait = "", "" })
+	moveTo := func(d string) {
+		_ = hooks.WriteSignal(d, hooks.Signal{Kind: hooks.MoveRequest, SessionID: "sid-1", Target: "work"})
+	}
+	l, _, _, _ := scripted(t, withRules(), []account.Account{personal, limited(work, 95)}, map[int]float64{1: 91}, // work (slot 1) at 91
+		[]step{{10 * time.Millisecond, stopped}, {30 * time.Millisecond, moveTo}, {0, when(launched(2), after(400, func(string) {}))}})
+	if accounts(l) != "personal,work" {
+		t.Fatalf("moved by hand to work (91%%, inside its prepare zone): it stays, got %s", accounts(l))
+	}
+}

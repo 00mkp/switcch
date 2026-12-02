@@ -378,7 +378,7 @@ Usage:
                               (by alias, email, or slot number); extra args pass to claude
   switcch add [--alias NAME]  register the currently logged-in account
   switcch accounts            list registered accounts
-  switcch list                accounts with usage (5h/7d) and live sessions
+  switcch list                accounts with usage, when it resets, and live chats
   switcch status --json       machine-readable status
   switcch remove <account>    forget an account (deletes its stored credential)
   switcch limit <account> [<1-100>] [--prepare <points>] [--overrun <points>|off] | --clear
