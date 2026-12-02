@@ -14,7 +14,7 @@ func TestDefaultsWhenAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Trigger != "proactive" || c.Threshold != 90 || c.Mode != "auto" || c.IdleMigrateMinutes != 0 {
+	if c.Trigger != "proactive" || c.Threshold != 90 || c.Mode != "auto" || c.IdleMove != 2 {
 		t.Fatalf("defaults = %+v", c)
 	}
 	if c.Notice == "" {
@@ -59,7 +59,7 @@ func TestLoadValidates(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	p := filepath.Join(dir, "switcch", "config.json")
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	for body, key := range map[string]string{`{"mode":"Auto"}`: "mode", `{"threshold":0}`: "threshold", `{"trigger":"often"}`: "trigger", `{"idleMigrateMinutes":-1}`: "idleMigrateMinutes"} {
+	for body, key := range map[string]string{`{"mode":"Auto"}`: "mode", `{"threshold":0}`: "threshold", `{"trigger":"often"}`: "trigger", `{"idleMove":-1}`: "idleMove", `{"turnOverrun":"lots"}`: "turnOverrun", `{"prepare":80}`: "prepare"} {
 		_ = os.WriteFile(p, []byte(body), 0o600)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {
 			t.Fatalf("%s: want an error naming %s, got %v", body, key, err)
@@ -129,5 +129,55 @@ func TestReturnHomeConfig(t *testing.T) {
 	}
 	if c, _ := Load(); !c.ReturnAfterManualMove {
 		t.Fatal("not saved")
+	}
+}
+
+func TestLimitRulesDefaults(t *testing.T) {
+	d := Defaults()
+	if d.Prepare != 5 || d.TurnOverrun != "0" || d.IdleMove != 2 {
+		t.Fatalf("defaults: prepare 5, turnOverrun 0, idleMove 2 — got %v %q %v", d.Prepare, d.TurnOverrun, d.IdleMove)
+	}
+}
+
+func TestLimitRulesValidate(t *testing.T) {
+	c := Defaults()
+	for _, ok := range [][2]string{{"prepare", "0"}, {"prepare", "10"}, {"turnOverrun", "off"}, {"turnOverrun", "2"}, {"turnOverrun", "0"}, {"idleMove", "0"}, {"idleMove", "5"}} {
+		if err := Validate(&c, ok[0], ok[1]); err != nil {
+			t.Fatalf("%s=%s: %v", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]string{{"prepare", "-1"}, {"prepare", "60"}, {"turnOverrun", "x"}, {"turnOverrun", "-1"}, {"idleMove", "-2"}} {
+		if err := Validate(&c, bad[0], bad[1]); err == nil {
+			t.Fatalf("%s=%s must be rejected", bad[0], bad[1])
+		}
+	}
+	// The old key still works, as the new one.
+	if err := Validate(&c, "idleMigrateMinutes", "4"); err != nil || c.IdleMove != 4 {
+		t.Fatalf("idleMigrateMinutes is read as idleMove: %v %v", err, c.IdleMove)
+	}
+}
+
+func TestParseOverrun(t *testing.T) {
+	if n, on := ParseOverrun("off"); on || n != 0 {
+		t.Fatal("off: turns always finish")
+	}
+	if n, on := ParseOverrun("2"); !on || n != 2 {
+		t.Fatal("2: may run 2 points past")
+	}
+	if n, on := ParseOverrun(""); !on || n != 0 {
+		t.Fatal("empty: the default, 0")
+	}
+}
+
+// A config file saved by an older switcch (idleMigrateMinutes: 0, which meant
+// "off" for a different, turn-starting behaviour) must not switch idle moves off.
+func TestLegacyIdleKeyDoesNotDisableIdleMove(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	p, _ := Path()
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	_ = os.WriteFile(p, []byte(`{"trigger":"proactive","threshold":95,"mode":"auto","idleMigrateMinutes":0,"notify":"all","returnHome":"auto"}`), 0o600)
+	c, err := Load()
+	if err != nil || c.IdleMove != 2 {
+		t.Fatalf("legacy file: idleMove keeps its default, got %v %v", c.IdleMove, err)
 	}
 }

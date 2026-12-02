@@ -99,11 +99,37 @@ func TestRenderList(t *testing.T) {
 		t.Fatalf("personal usage failure should surface 'unavailable':\n%s", out)
 	}
 	// work shows its numbers and its session.
-	if !strings.Contains(out, "3%") || !strings.Contains(out, "5h") {
+	if !strings.Contains(out, "3%") || !strings.Contains(out, "5-hour") {
 		t.Fatalf("missing work usage numbers:\n%s", out)
 	}
 	if !strings.Contains(out, "/w") || !strings.Contains(out, "123") {
 		t.Fatalf("missing the work session:\n%s", out)
+	}
+}
+
+// switcch list shows when each window resets, and says so when a plan has no
+// 5-hour window (rather than "0%").
+func TestRenderListResetsAndNoFiveHour(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+	o := listNow
+	t.Cleanup(func() { listNow = o })
+	listNow = func() time.Time { return now }
+	accts := []account.Account{{Slot: 1, Email: "a@x.com", Alias: "personal"}, {Slot: 2, Email: "b@y.com", Alias: "work"}}
+	usageOf := func(a account.Account) (usage.Usage, error) {
+		if a.Slot == 1 {
+			return usage.Usage{FiveHour: usage.Window{Absent: true}, SevenDay: usage.Window{Utilization: 47, HasReset: true, ResetsAt: now.Add(4*24*time.Hour + 2*time.Hour)}}, nil
+		}
+		return usage.Usage{FiveHour: usage.Window{Utilization: 99, HasReset: true, ResetsAt: now.Add(2*time.Hour + 29*time.Minute)},
+			SevenDay: usage.Window{Utilization: 88, HasReset: true, ResetsAt: now.Add(4*24*time.Hour + 17*time.Hour)}}, nil
+	}
+	out := renderList(accts, nil, usageOf)
+	for _, want := range []string{"no 5-hour limit", "resets in 2h 29m", "99%", "88%", "resets in 4d 2h", "47%"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("list is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "  0%") {
+		t.Fatalf("no 5-hour window must not show as 0%%:\n%s", out)
 	}
 }
 
@@ -368,12 +394,12 @@ func TestConfigTextListsEveryKey(t *testing.T) {
 	c := config.Defaults()
 	c.EventCommand = "cat >> /tmp/e"
 	out := configText(c)
-	for _, k := range []string{"trigger", "threshold", "mode", "idleMigrateMinutes", "notice", "eventCommand", "waitForReset", "modelFallback", "modelNotice", "resumeMessage", "cat >> /tmp/e", "sonnet", "notify", "returnHome", "returnAfterManualMove"} {
+	for _, k := range []string{"trigger", "threshold", "mode", "prepare", "turnOverrun", "idleMove", "notice", "eventCommand", "waitForReset", "modelFallback", "modelNotice", "resumeMessage", "cat >> /tmp/e", "sonnet", "notify", "returnHome", "returnAfterManualMove"} {
 		if !strings.Contains(out, k) {
 			t.Fatalf("config show is missing %q:\n%s", k, out)
 		}
 	}
-	if !strings.Contains(usageText, "waitForReset") || !strings.Contains(usageText, "eventCommand") {
+	if !strings.Contains(usageText, "waitForReset") || !strings.Contains(usageText, "eventCommand") || !strings.Contains(usageText, "turnOverrun") || !strings.Contains(usageText, "--overrun") {
 		t.Fatal("help must name the new settings")
 	}
 }
@@ -595,7 +621,15 @@ func TestRouteLimit(t *testing.T) {
 	if c, err := route([]string{"limit", "personal", "--clear"}); err != nil || !c.clear {
 		t.Fatalf("--clear: %+v, %v", c, err)
 	}
-	for _, bad := range [][]string{{"limit", "personal"}, {"limit", "personal", "abc"}, {"limit", "personal", "120"}} {
+	c, err = route([]string{"limit", "work", "95", "--prepare", "5", "--overrun", "off"})
+	if err != nil || c.value != "95" || c.prepare != "5" || c.overrun != "off" {
+		t.Fatalf("limit with rules: %+v, %v", c, err)
+	}
+	if c, err := route([]string{"limit", "work", "--overrun", "2"}); err != nil || c.value != "" || c.overrun != "2" {
+		t.Fatalf("a rule alone: %+v, %v", c, err)
+	}
+	for _, bad := range [][]string{{"limit", "personal"}, {"limit", "personal", "abc"}, {"limit", "personal", "120"},
+		{"limit", "work", "--prepare"}, {"limit", "work", "--prepare", "x"}, {"limit", "work", "--overrun", "lots"}, {"limit", "work", "95", "--clear"}} {
 		if _, err := route(bad); err == nil {
 			t.Fatalf("%v must be rejected", bad)
 		}

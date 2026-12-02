@@ -188,3 +188,26 @@ func TestSetLimit(t *testing.T) {
 		t.Fatal("0 clears the limit")
 	}
 }
+
+func TestSetLimitOverrides(t *testing.T) {
+	s := newTempStore(t)
+	s.Add(Account{Email: "w@x.com", Alias: "work"})
+	five, off := 5.0, "off"
+	if err := s.SetLimitRules("work", nil, &five, &off); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.Resolve("work")
+	if a.Prepare == nil || *a.Prepare != 5 || a.Overrun != "off" {
+		t.Fatalf("per-account prepare/overrun: %+v", a)
+	}
+	bad := "lots"
+	if err := s.SetLimitRules("work", nil, nil, &bad); err == nil {
+		t.Fatal("overrun must be off or points")
+	}
+	if err := s.ClearLimit("work"); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Resolve("work"); a.Limit != 0 || a.Prepare != nil || a.Overrun != "" {
+		t.Fatalf("--clear drops limit and overrides: %+v", a)
+	}
+}

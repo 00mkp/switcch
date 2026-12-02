@@ -307,3 +307,21 @@ func TestSyncSharedSharesPerChatState(t *testing.T) {
 		}
 	}
 }
+
+// Claude Code finds the chats it can message through <config dir>/sessions:
+// shared, chats on every account can reach each other. A profile's own folder
+// (chats registered while it wasn't shared) is merged in, not lost.
+func TestSyncSharedSharesSessions(t *testing.T) {
+	home, prof := t.TempDir(), t.TempDir()
+	_ = os.MkdirAll(filepath.Join(prof, "sessions"), 0o700)
+	_ = os.WriteFile(filepath.Join(prof, "sessions", "123.json"), []byte(`{"pid":123}`), 0o600)
+	if err := SyncShared(prof, home); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(filepath.Join(prof, "sessions")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("sessions must be shared: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "sessions", "123.json")); err != nil {
+		t.Fatal("a running chat's registration is kept (merged into the shared folder)")
+	}
+}

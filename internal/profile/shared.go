@@ -24,6 +24,11 @@ var SharedItems = []string{
 	// Per-chat state keyed by session id, so a chat moved to another account
 	// keeps its task list, agent team and /rewind checkpoints.
 	"tasks", "teams", "file-history", "todos", "plans",
+	// Running chats register here; Claude Code finds the chats it can message
+	// (SendMessage / ListAgents) through it. Shared, chats on every account can
+	// reach each other — an orchestrator keeps its team when they're on
+	// different accounts.
+	"sessions",
 }
 
 // scrubKeys are auth-override env vars removed before launching a session; they
@@ -39,7 +44,7 @@ var scrubKeys = map[string]bool{
 // alwaysShared are created in claudeHome when missing: without them each
 // profile would keep its own transcripts and a cross-account resume would find
 // no conversation.
-var alwaysShared = map[string]bool{"projects": true, "history.jsonl": true, "settings.local.json": true}
+var alwaysShared = map[string]bool{"projects": true, "history.jsonl": true, "settings.local.json": true, "sessions": true}
 
 // SyncShared symlinks each existing SharedItems entry from claudeHome into
 // profileDir, resolving a symlinked source to its target (so Claude's atomic
@@ -56,7 +61,7 @@ func SyncShared(profileDir, claudeHome string) error {
 		fi, err := os.Lstat(src)
 		if err != nil && alwaysShared[name] && os.IsNotExist(err) {
 			switch name {
-			case "projects":
+			case "projects", "sessions":
 				err = os.MkdirAll(src, 0o700)
 			case "settings.local.json":
 				err = os.WriteFile(src, []byte("{}\n"), 0o600)

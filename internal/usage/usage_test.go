@@ -88,3 +88,19 @@ func TestFetchUnauthorized(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnauthorized", err)
 	}
 }
+
+// A plan without a 5-hour window (the response has five_hour: null) is told
+// apart from a 5-hour window at 0%.
+func TestFetchNoFiveHourWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"five_hour": null, "seven_day": {"utilization": 47, "resets_at": "2026-12-07T00:00:00+00:00"}}`))
+	}))
+	defer srv.Close()
+	o := endpoint
+	t.Cleanup(func() { endpoint = o })
+	endpoint = srv.URL
+	u, err := Fetch(context.Background(), "AT")
+	if err != nil || !u.FiveHour.Absent || u.SevenDay.Absent || u.SevenDay.Utilization != 47 {
+		t.Fatalf("no 5-hour window on this plan: %+v %v", u, err)
+	}
+}

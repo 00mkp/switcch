@@ -102,6 +102,44 @@ func statusJSON(accts []account.Account, sessions []session.Session, usageOf fun
 
 // renderList builds the `cswap list`-style tree: each account with its usage and
 // its live sessions nested beneath. Pure, so it is testable without the network.
+// listNow is the clock switcch list reads reset times against (test seam).
+var listNow = time.Now
+
+// windowLine renders one usage window: "99%  resets in 2h 29m (2:29 PM)".
+func windowLine(w usage.Window, none string) string {
+	if w.Absent {
+		return none
+	}
+	s := fmt.Sprintf("%3.0f%%", w.Utilization)
+	if !w.HasReset {
+		return s
+	}
+	now := listNow()
+	d := w.ResetsAt.Sub(now)
+	if d <= 0 {
+		return s + "  reset (refreshing)"
+	}
+	when := w.ResetsAt.Local().Format("3:04 PM")
+	if d >= 24*time.Hour {
+		when = w.ResetsAt.Local().Format("Mon 3:04 PM")
+	}
+	return fmt.Sprintf("%s  resets in %s (%s)", s, shortDur(d), when)
+}
+
+// shortDur: "4d 2h", "2h 29m", "12m".
+func shortDur(d time.Duration) string {
+	d = d.Round(time.Minute)
+	days, hours, mins := int(d/(24*time.Hour)), int(d%(24*time.Hour)/time.Hour), int(d%time.Hour/time.Minute)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	default:
+		return fmt.Sprintf("%dm", mins)
+	}
+}
+
 func renderList(accts []account.Account, sessions []session.Session, usageOf func(account.Account) (usage.Usage, error)) string {
 	var b strings.Builder
 	for _, a := range accts {
@@ -111,7 +149,8 @@ func renderList(accts []account.Account, sessions []session.Session, usageOf fun
 		}
 		fmt.Fprintf(&b, "%d: %s\n", a.Slot, label)
 		if u, err := usageOf(a); err == nil {
-			fmt.Fprintf(&b, "   5h: %3.0f%%   7d: %3.0f%%\n", u.FiveHour.Utilization, u.SevenDay.Utilization)
+			fmt.Fprintf(&b, "   5-hour: %s\n", windowLine(u.FiveHour, "no 5-hour limit on this plan"))
+			fmt.Fprintf(&b, "   weekly: %s\n", windowLine(u.SevenDay, "no weekly limit on this plan"))
 			for _, m := range u.Models {
 				if m.Active {
 					fmt.Fprintf(&b, "   %s: %3.0f%%\n", m.Model, m.Percent)
@@ -173,6 +212,9 @@ type command struct {
 
 	// config set
 	key, value string
+
+	// limit: per-account prepare / overrun ("" = unchanged)
+	prepare, overrun string
 }
 
 // parseLaunch splits `<account> [switcch flags] [-- claude args]`. switcch's own
@@ -263,19 +305,43 @@ func route(args []string) (command, error) {
 		}
 		return c, nil
 	case "limit":
-		const u = "usage: switcch limit <account> <1-100> | switcch limit <account> --clear"
-		if len(args) != 3 {
+		const u = "usage: switcch limit <account> [<1-100>] [--prepare <points>] [--overrun <points>|off] | switcch limit <account> --clear"
+		if len(args) < 3 {
 			return command{}, errors.New(u)
 		}
 		c := command{kind: "limit", ref: args[1]}
-		if args[2] == "--clear" {
+		if len(args) == 3 && args[2] == "--clear" {
 			c.clear = true
 			return c, nil
 		}
-		if v, err := strconv.ParseFloat(strings.TrimSuffix(args[2], "%"), 64); err != nil || !(v >= 1 && v <= 100) { // also rejects NaN
-			return command{}, errors.New(u)
+		for i := 2; i < len(args); i++ {
+			switch a := args[i]; {
+			case a == "--prepare" || a == "--overrun":
+				if i+1 >= len(args) {
+					return command{}, errors.New(u)
+				}
+				v := args[i+1]
+				i++
+				if a == "--prepare" {
+					if n, err := strconv.ParseFloat(v, 64); err != nil || !(n >= 0 && n <= 50) {
+						return command{}, fmt.Errorf("--prepare must be from 0 to 50 points, got %q", v)
+					}
+					c.prepare = v
+				} else {
+					if err := config.ValidOverrun(v); err != nil {
+						return command{}, err
+					}
+					c.overrun = v
+				}
+			case c.value == "" && !strings.HasPrefix(a, "-"):
+				if v, err := strconv.ParseFloat(strings.TrimSuffix(a, "%"), 64); err != nil || !(v >= 1 && v <= 100) { // also rejects NaN
+					return command{}, errors.New(u)
+				}
+				c.value = strings.TrimSuffix(a, "%")
+			default:
+				return command{}, errors.New(u)
+			}
 		}
-		c.value = strings.TrimSuffix(args[2], "%")
 		return c, nil
 	case "move", "use-reserve":
 		return command{}, fmt.Errorf("\"switcch %s\" works inside a switcch chat: type it there as your message (as plain text, not with !)", args[0])
@@ -315,9 +381,11 @@ Usage:
   switcch list                accounts with usage (5h/7d) and live sessions
   switcch status --json       machine-readable status
   switcch remove <account>    forget an account (deletes its stored credential)
-  switcch limit <account> <1-100> | --clear
-                              the account's own usage line: chats leave it there and
-                              never move onto it past it (overrides the threshold)
+  switcch limit <account> [<1-100>] [--prepare <points>] [--overrun <points>|off] | --clear
+                              the account's own usage line (overrides the threshold):
+                              chats start moving <prepare> points before it, and a
+                              running turn may go <overrun> points past it (0: stopped
+                              at the line; off: turns finish). --clear: global rules
   switcch fallback <account> <account>...
                               set where an account's sessions fail over to (once)
   switcch fallback <account> --clear
@@ -335,7 +403,8 @@ In a chat, as your message (not with !):
                               status line with this automatically)
   switcch config show | set <key> <value>
                               trigger (proactive|reactive), threshold (1-100),
-                              mode (auto|advisory), idleMigrateMinutes,
+                              prepare (points), turnOverrun (points|off),
+                              idleMove (minutes), mode (auto|advisory),
                               waitForReset (true|false), modelFallback (a,b | ""),
                               eventCommand, notice, modelNotice, resumeMessage,
                               notify (all|limits|off), returnHome (auto|off),
@@ -397,8 +466,8 @@ func configText(c config.Config) string {
 	if mf == "" {
 		mf = "(off)"
 	}
-	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nmode               %s\nidleMigrateMinutes %d\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
-		c.Trigger, c.Threshold, c.Mode, c.IdleMigrateMinutes, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
+	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nprepare            %g points\nturnOverrun        %s\nidleMove           %d min\nmode               %s\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
+		c.Trigger, c.Threshold, c.Prepare, c.TurnOverrun, c.IdleMove, c.Mode, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
 }
 
 // hookPaths returns the user's real ~/.claude/settings.json and the absolute
@@ -552,21 +621,38 @@ func run(args []string) error {
 		}
 		return nil
 	case "limit":
-		pct := 0.0
-		if !cmd.clear {
-			pct, _ = strconv.ParseFloat(cmd.value, 64)
-		}
-		if err := store.SetLimit(cmd.ref, pct); err != nil {
-			return err
+		if cmd.clear {
+			if err := store.ClearLimit(cmd.ref); err != nil {
+				return err
+			}
+		} else {
+			var limit, prepare *float64
+			var overrun *string
+			if cmd.value != "" {
+				v, _ := strconv.ParseFloat(cmd.value, 64)
+				limit = &v
+			}
+			if cmd.prepare != "" {
+				v, _ := strconv.ParseFloat(cmd.prepare, 64)
+				prepare = &v
+			}
+			if cmd.overrun != "" {
+				overrun = &cmd.overrun
+			}
+			if err := store.SetLimitRules(cmd.ref, limit, prepare, overrun); err != nil {
+				return err
+			}
 		}
 		if err := store.Save(); err != nil {
 			return err
 		}
 		if cmd.clear {
-			fmt.Printf("%s now uses the global threshold\n", cmd.ref)
-		} else {
-			fmt.Printf("%s: chats leave it at %.0f%%, and no chat moves onto it past %.0f%%\n", cmd.ref, pct, pct)
+			fmt.Printf("%s now uses the global threshold, prepare and turnOverrun\n", cmd.ref)
+			return nil
 		}
+		a, _ := store.Resolve(cmd.ref)
+		cfg, _ := config.Load()
+		fmt.Println(describeLimit(a, cfg))
 		return nil
 	case "mcp":
 		return runMCP(store.List())
@@ -663,6 +749,32 @@ func run(args []string) error {
 		return friendlyLaunchError(cmd.ref, runSupervised(o))
 	}
 	return nil
+}
+
+// describeLimit explains an account's limit rules in one line.
+func describeLimit(a account.Account, cfg config.Config) string {
+	name := a.Alias
+	if name == "" {
+		name = a.Email
+	}
+	if a.Limit <= 0 {
+		return fmt.Sprintf("%s: no limit of its own (uses the global threshold)", name)
+	}
+	prep := cfg.Prepare
+	if a.Prepare != nil {
+		prep = *a.Prepare
+	}
+	over := cfg.TurnOverrun
+	if a.Overrun != "" {
+		over = a.Overrun
+	}
+	turns := "a running turn is stopped at the limit and continues elsewhere (or holds)"
+	if n, on := config.ParseOverrun(over); !on {
+		turns = "running turns always finish"
+	} else if n > 0 {
+		turns = fmt.Sprintf("a running turn may go to %g%%, then it's stopped", a.Limit+n)
+	}
+	return fmt.Sprintf("%s: limit %g%% — chats start moving at %g%%; %s", name, a.Limit, max(a.Limit-prep, 1), turns)
 }
 
 // adoptState is the state a previous switcch handed over when it exec'd into

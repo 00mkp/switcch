@@ -158,6 +158,54 @@ func (s *Store) SetLimit(ref string, pct float64) error {
 	return nil
 }
 
+// SetLimitRules sets any of ref's limit (1–100), prepare (0–50 points) and
+// overrun ("off" or 0–50 points); nil leaves that one unchanged.
+func (s *Store) SetLimitRules(ref string, limit, prepare *float64, overrun *string) error {
+	if limit != nil {
+		if err := s.SetLimit(ref, *limit); err != nil {
+			return err
+		}
+	}
+	if prepare != nil && !(*prepare >= 0 && *prepare <= 50) {
+		return fmt.Errorf("prepare must be from 0 to 50 points, got %v", *prepare)
+	}
+	if overrun != nil && *overrun != "off" {
+		if n, err := strconv.ParseFloat(*overrun, 64); err != nil || !(n >= 0 && n <= 50) {
+			return fmt.Errorf("overrun must be off or from 0 to 50 points, got %q", *overrun)
+		}
+	}
+	a, err := s.Resolve(ref)
+	if err != nil {
+		return err
+	}
+	for i := range s.Accounts {
+		if s.Accounts[i].Slot == a.Slot {
+			if prepare != nil {
+				p := *prepare
+				s.Accounts[i].Prepare = &p
+			}
+			if overrun != nil {
+				s.Accounts[i].Overrun = *overrun
+			}
+		}
+	}
+	return nil
+}
+
+// ClearLimit drops ref's limit and its prepare/overrun overrides.
+func (s *Store) ClearLimit(ref string) error {
+	a, err := s.Resolve(ref)
+	if err != nil {
+		return err
+	}
+	for i := range s.Accounts {
+		if s.Accounts[i].Slot == a.Slot {
+			s.Accounts[i].Limit, s.Accounts[i].Prepare, s.Accounts[i].Overrun = 0, nil, ""
+		}
+	}
+	return nil
+}
+
 // Pool is the ordered account list a session on a uses: a, then a's own
 // fallback list (no transitive chaining; vanished slots are skipped).
 func (s *Store) Pool(a Account) []Account {

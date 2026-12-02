@@ -23,7 +23,10 @@ import (
 // work)", plus " (at limit)" while holding.
 func (c *chat) writeLabel() {
 	label := name(c.active)
-	if c.active.Slot != c.home().Slot {
+	switch {
+	case c.armedTo != nil && c.armedTo.Slot != c.active.Slot:
+		label += " → " + name(*c.armedTo) // waiting to move there
+	case c.active.Slot != c.home().Slot:
 		label += " (from " + name(c.home()) + ")"
 	}
 	if c.holding {
@@ -139,14 +142,14 @@ func (c *chat) checkHold(now time.Time, busy bool) *move {
 			return c.deliver(c.active, false, ps)
 		}
 	}
-	if time.Since(c.lastHoldCheck) < usagePollInterval {
+	if time.Since(c.lastHoldCheck) < c.pollEvery() {
 		return nil
 	}
 	c.lastHoldCheck = time.Now()
 	a := c.active
 	over := c.pastOwnLimit(a, now)
 	if !c.holding {
-		if over && c.armedTo == nil && c.next(c.line()) == nil {
+		if over && c.armedTo == nil && c.next(soft) == nil {
 			c.hold()
 		}
 		return nil
@@ -161,7 +164,7 @@ func (c *chat) checkHold(now time.Time, busy bool) *move {
 		return c.release(c.home(), true)
 	}
 	if c.o.Config.Mode != "advisory" { // advisory: the user moves it ("switcch move")
-		if tgt := c.next(c.line()); tgt != nil {
+		if tgt := c.next(soft); tgt != nil {
 			return c.release(*tgt, false)
 		}
 	}
@@ -173,4 +176,41 @@ func printHeld(sigDir string) {
 	if ps := hooks.TakeHeld(sigDir); len(ps) > 0 {
 		fmt.Fprintf(stderr, "\nswitcch: these messages were held (the account was at its limit) and not sent:\n\n%s\n\n", strings.Join(ps, "\n\n"))
 	}
+}
+
+// checkCut (turnOverrun): a running turn that has taken its account past its
+// line plus the allowed margin is stopped — and the conversation continues on
+// an account with room, told to pick up where it left off. With nowhere to go
+// (or in advisory mode) an account with its own limit holds the chat instead.
+func (c *chat) checkCut(now time.Time, busy bool) *move {
+	// (A hold only stops new messages: a turn already running past the line is
+	// stopped here too.)
+	if !busy || c.sid == "" || time.Since(c.lastCutCheck) < c.pollEvery() {
+		return nil
+	}
+	c.lastCutCheck = time.Now()
+	a := c.active
+	margin, on := c.overrunFor(a)
+	if !on || (c.reserveSlot == a.Slot && now.Before(c.reserveUntil)) {
+		return nil
+	}
+	u, err := usageOf(a)
+	if err != nil {
+		return nil
+	}
+	c.setHot(u)
+	line := c.lineFor(a)
+	if peakNow(u, now) < line+margin {
+		return nil
+	}
+	note := fmt.Sprintf("[switcch] Your last turn was stopped at %s's %g%% limit — continue where you left off.", name(a), line)
+	if c.o.Config.Mode != "advisory" {
+		if tgt := c.next(soft); tgt != nil {
+			return &move{to: *tgt, limit: soft, prompt: note, hasPrompt: true}
+		}
+	}
+	if a.Limit > 0 {
+		return &move{to: a, limit: soft, quiet: true, holdNote: note}
+	}
+	return nil // no limit of its own to hold at: the turn finishes
 }

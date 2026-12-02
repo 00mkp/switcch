@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,8 +57,13 @@ func (e *ExitError) Error() string { return fmt.Sprintf("claude exited with stat
 // Test seams.
 var (
 	prepare = launch.Prepare
+	share   = launch.Share
 	usageOf = func(a account.Account) (usage.Usage, error) {
-		u, _, err := usage.Cached(context.Background(), a)
+		var maxAge time.Duration // the cache's own age (minutes)…
+		if v, ok := hotSlots.Load(a.Slot); ok && v.(bool) {
+			maxAge = fastPoll // …or seconds when the account is near its line
+		}
+		u, _, err := usage.CachedMaxAge(context.Background(), a, maxAge)
 		return u, err
 	}
 	captureBack             = func(a account.Account) { _, _ = credsync.Current(a) }
@@ -182,22 +188,33 @@ func peakNow(u usage.Usage, now time.Time) float64 {
 // Requiring targets to be under the same line that triggered the switch, and
 // skipping accounts that recently hit a hard limit, prevents ping-ponging.
 func next(pool []account.Account, active account.Account, usageOf func(account.Account) (usage.Usage, error), limit float64, skip func(account.Account) bool) *account.Account {
+	return nextCap(pool, active, usageOf, func(a account.Account) float64 {
+		if a.Limit > 0 && a.Limit < limit {
+			return a.Limit // the target's own line (e.g. a reserve) also applies
+		}
+		return limit
+	}, skip)
+}
+
+// nextCap is next with a per-target cap: a target qualifies while under it.
+func nextCap(pool []account.Account, active account.Account, usageOf func(account.Account) (usage.Usage, error), capFor func(account.Account) float64, skip func(account.Account) bool) *account.Account {
 	for i := range pool {
 		a := pool[i]
 		if a.Slot == active.Slot || skip(a) {
 			continue
 		}
-		lim := limit
-		if a.Limit > 0 && a.Limit < lim {
-			lim = a.Limit // the target's own line (e.g. a reserve) also applies
-		}
-		if u, err := usageOf(a); err == nil && peakNow(u, clock()) >= lim {
+		if u, err := usageOf(a); err == nil && peakNow(u, clock()) >= capFor(a) {
 			continue
 		}
 		return &pool[i]
 	}
 	return nil
 }
+
+// soft is the limit of a move made before an account is out (its prepare
+// zone, a stopped turn, an idle move): targets must be under their own
+// prepare line, so a chat never lands where it would have to move again.
+const soft = -1.0
 
 type action int
 
@@ -378,6 +395,7 @@ type chat struct {
 	// Per Claude process:
 	armedTo  *account.Account // switch target once armed
 	armedLim float64          // the line that armed it (targets must be under it)
+	armedAt  time.Time        // when it was armed (clock()): idle moves count from here
 	idle     time.Time        // when the chat last became idle (clock())
 	lastPoll time.Time
 	baseline map[int]bool // Claude's child processes when a turn first started (MCP servers)
@@ -390,6 +408,8 @@ type chat struct {
 	skipExe          os.FileInfo // an installed switcch that can't take over
 	lastUpgradeCheck time.Time
 	upgrade          chan upgradeCheck // a compatibility check in flight
+	lastCutCheck     time.Time         // turnOverrun: last check of a running turn
+	hot              bool              // the active account is near its line (faster checks)
 	upgradeFails     int               // checks of the current candidate that errored
 
 	reports         []pendingReport // counts to report once they settle (announce.go)
@@ -408,6 +428,8 @@ type move struct {
 	returning bool   // going back to the home account after its limit reset
 	fromModel string // …because this model hit its cap
 	fresh     bool   // no conversation yet: start one with the prompt (no --continue)
+	quiet     bool   // reopen the conversation with no message (no turn)
+	holdNote  string // a stopped turn with nowhere to go: hold, with this note held
 }
 
 // record writes this chat to the session registry (best-effort) when its
@@ -515,7 +537,29 @@ func (c *chat) skip(a account.Account) bool {
 }
 
 func (c *chat) next(limit float64) *account.Account {
+	if limit < 0 {
+		return nextCap(c.o.Pool, c.active, usageOf, c.leaveLine, c.skip)
+	}
 	return next(c.o.Pool, c.active, usageOf, limit, c.skip)
+}
+
+// fastPoll: how often usage is checked once an account is near its line.
+var fastPoll = 15 * time.Second
+
+// hotSlots: accounts some chat found near their line (shorter cache age).
+var hotSlots sync.Map // slot → bool
+
+func (c *chat) pollEvery() time.Duration {
+	if c.hot {
+		return min(fastPoll, usagePollInterval)
+	}
+	return usagePollInterval
+}
+
+// setHot records whether the active account is within 10 points of its line.
+func (c *chat) setHot(u usage.Usage) {
+	c.hot = c.hasLine(c.active) && peakNow(u, clock()) >= c.lineFor(c.active)-10
+	hotSlots.Store(c.active.Slot, c.hot)
 }
 
 func (c *chat) optSpec() optSpec {
@@ -532,14 +576,16 @@ func (c *chat) optSpec() optSpec {
 
 func (c *chat) arm(limit float64) {
 	if tgt := c.next(limit); tgt != nil {
-		c.armedTo, c.armedLim = tgt, limit
+		c.armedTo, c.armedLim, c.armedAt = tgt, limit, clock()
 		_ = os.WriteFile(filepath.Join(c.sigDir, hooks.ArmedFile), []byte(name(*tgt)), 0o600)
+		c.writeLabel()
 	}
 }
 
 func (c *chat) disarm() {
 	c.armedTo = nil
 	_ = os.Remove(filepath.Join(c.sigDir, hooks.ArmedFile))
+	c.writeLabel()
 }
 
 // retarget re-checks an armed target at switch time (its usage may have moved).
@@ -668,7 +714,11 @@ func (c *chat) tick() *move {
 		c.announce("limit", c.active, win, text)
 		// No viable account: leave Claude showing its limit (ration).
 	}
-	busy := exists(filepath.Join(c.sigDir, hooks.BusyFile))
+	busy := false
+	if b, err := os.ReadFile(filepath.Join(c.sigDir, hooks.BusyFile)); err == nil {
+		busy = true
+		c.sid = cmp.Or(strings.TrimSpace(string(b)), c.sid) // the hook records the session
+	}
 	if busy && c.baseline == nil {
 		c.baseline = map[int]bool{}
 		for _, p := range childrenOf(c.pid) {
@@ -693,15 +743,19 @@ func (c *chat) tick() *move {
 	// 4. Arming: another chat hit a hard limit on this account (a marker newer
 	// than its last reset), or (proactive) this account crossed the threshold.
 	// Checked once per usage poll, not every tick.
-	if c.armedTo == nil && time.Since(c.lastPoll) >= usagePollInterval {
+	if c.armedTo == nil && time.Since(c.lastPoll) >= c.pollEvery() {
 		c.lastPoll = time.Now()
 		over, lim, byMarker := false, 100.0, false
 		var reading usage.Usage
 		if c.limitedFresh(c.active) {
 			over, byMarker = true, true
-		} else if cfg.Trigger == "proactive" || c.active.Limit > 0 {
-			if u, err := usageOf(c.active); err == nil && peak(u) >= c.lineFor(c.active) {
-				over, lim, reading = true, c.line(), u
+		} else if c.hasLine(c.active) {
+			// From the prepare line on, chats move at their next safe point.
+			if u, err := usageOf(c.active); err == nil {
+				c.setHot(u)
+				if peakNow(u, now) >= c.leaveLine(c.active) {
+					over, lim, reading = true, soft, u
+				}
 			}
 		}
 		if over && auto {
@@ -709,11 +763,11 @@ func (c *chat) tick() *move {
 		}
 		// A marker means another chat already hit the limit — that chat's limit
 		// notice covers it. Announce only a threshold crossing, once per launch.
-		willHold := c.active.Limit > 0 && c.armedTo == nil && c.next(c.line()) == nil
+		willHold := c.active.Limit > 0 && c.armedTo == nil && c.next(soft) == nil
 		if over && !byMarker && !c.announcedOver && !willHold {
 			c.announcedOver = true
 			pct := peak(reading)
-			win, _ := c.bindingWindow(c.active, c.lineFor(c.active))
+			win, _ := c.bindingWindow(c.active, c.leaveLine(c.active))
 			text := fmt.Sprintf("%s is at %.0f%% — %s on it.", name(c.active), pct, chats(chatsOn(c.active.Slot)))
 			switch {
 			case auto && c.armedTo != nil:
@@ -738,6 +792,11 @@ func (c *chat) tick() *move {
 	if m := c.checkHold(now, busy); m != nil {
 		return m
 	}
+	// turnOverrun: a running turn that took its account past the limit (plus
+	// the allowed margin) is stopped and continued elsewhere — or held.
+	if m := c.checkCut(now, busy); m != nil {
+		return m
+	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
 	if !c.waitUntil.IsZero() {
 		if fi, err := os.Stat(filepath.Join(c.sigDir, hooks.BusyFile)); err == nil && fi.ModTime().After(c.waitSince) {
@@ -753,11 +812,17 @@ func (c *chat) tick() *move {
 			}
 		}
 	}
-	// 5. Optional: move an armed chat that has sat idle long enough.
-	if c.armedTo != nil && (auto || c.returning) && !busy && c.sid != "" && cfg.IdleMigrateMinutes > 0 &&
-		now.Sub(c.idle) >= time.Duration(cfg.IdleMigrateMinutes)*time.Minute && !c.backgroundWork() {
+	// 5. idleMove: a chat marked to move that has been idle long enough —
+	// counted from the later of being marked and its last turn ending —
+	// reopens on its target quietly (no message, no turn).
+	idleSince := c.idle
+	if c.armedAt.After(idleSince) {
+		idleSince = c.armedAt
+	}
+	if c.armedTo != nil && (auto || c.returning) && !busy && c.sid != "" && cfg.IdleMove > 0 &&
+		now.Sub(idleSince) >= time.Duration(cfg.IdleMove)*time.Minute && !c.backgroundWork() {
 		if tgt := c.retarget(); tgt != nil {
-			return &move{to: *tgt, limit: c.armedLim}
+			return &move{to: *tgt, limit: c.armedLim, quiet: true}
 		}
 	}
 	return nil
@@ -769,7 +834,7 @@ func (c *chat) tick() *move {
 // is delivered on the current account and anything else stays put.
 func (c *chat) commit(m *move) ([]string, bool) {
 	for {
-		if m.to.Slot == c.active.Slot && !m.hasPrompt && m.model == "" {
+		if m.to.Slot == c.active.Slot && !m.hasPrompt && m.model == "" && m.holdNote == "" {
 			return nil, false
 		}
 		_, env, err := prepare(m.to)
@@ -799,6 +864,9 @@ func (c *chat) commit(m *move) ([]string, bool) {
 // message is the relaunch's first message: the notice (when changing account)
 // and any carried prompt, verbatim.
 func (c *chat) message(m *move) string {
+	if m.quiet {
+		return "" // reopen the conversation: no message, no turn
+	}
 	var msg string
 	switch {
 	case m.returning:
@@ -905,6 +973,9 @@ func Run(ctx context.Context, o Options) error {
 		if adopt != nil { // Claude is already running: watch it, don't start one
 			adopt = nil
 			proc, exited = adoptWait(c.pid)
+			// Newly shared items (e.g. sessions, so chats on other accounts can
+			// reach this one) apply to the running chat too.
+			_ = share(c.active)
 			_ = os.WriteFile(filepath.Join(sigDir, hooks.CapsFile), []byte(hooks.CapIntercepts+"\n"), 0o600)
 			c.writeLabel()
 			c.record()
@@ -912,6 +983,7 @@ func Run(ctx context.Context, o Options) error {
 		} else {
 			clearMarkers(sigDir)
 			c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
+			c.armedAt, c.lastCutCheck = time.Time{}, time.Time{}
 			c.returning, c.announcedOver = false, false
 			c.waitUntil = time.Time{}
 			cmd := command(claude, args...)
@@ -996,29 +1068,49 @@ func Run(ctx context.Context, o Options) error {
 		}
 		leave := c.leaving(m) // what it leaves for, read before stopping Claude
 		if !m.manual && !m.returning && m.model == "" && m.to.Slot != c.active.Slot {
-			win, _ := c.bindingWindow(c.active, m.limit)
+			wl := m.limit
+			if wl < 0 {
+				wl = c.leaveLine(c.active)
+			}
+			win, _ := c.bindingWindow(c.active, wl)
 			c.announceMove(c.active, m.to, win)
 		}
 		stopChild(proc, exited)
-		if s, ok := takeIntercept(sigDir); ok {
-			c.sid = cmp.Or(s.SessionID, c.sid)
-			if m.hasPrompt {
-				m.prompt += "\n\n" + s.Prompt
-			} else {
-				m.prompt, m.hasPrompt = s.Prompt, true
+		if m.holdNote != "" {
+			// A stopped turn with nowhere to go: hold. The note to continue (and
+			// anything typed meanwhile) waits as held messages; Claude reopens
+			// quietly.
+			_ = hooks.AppendHeldFor(sigDir, c.sid, m.holdNote)
+			if s, ok := takeIntercept(sigDir); ok {
+				_ = hooks.AppendHeldFor(sigDir, cmp.Or(s.SessionID, c.sid), s.Prompt)
+			}
+			if !c.holding {
+				c.hold()
+			}
+		} else {
+			if s, ok := takeIntercept(sigDir); ok {
+				c.sid = cmp.Or(s.SessionID, c.sid)
+				if m.hasPrompt {
+					m.prompt += "\n\n" + s.Prompt
+				} else {
+					m.prompt, m.hasPrompt = s.Prompt, true
+				}
+			}
+			// Messages held while the move was being made go along too.
+			if ps, sid := hooks.TakeHeldSession(sigDir); len(ps) > 0 {
+				c.sid = cmp.Or(sid, c.sid)
+				if m.hasPrompt {
+					m.prompt += "\n\n" + strings.Join(ps, "\n\n")
+				} else {
+					m.prompt, m.hasPrompt = strings.Join(ps, "\n\n"), true
+				}
+			}
+			if c.holding {
+				c.unhold()
 			}
 		}
-		// Messages held while the move was being made go along too.
-		if ps, sid := hooks.TakeHeldSession(sigDir); len(ps) > 0 {
-			c.sid = cmp.Or(sid, c.sid)
-			if m.hasPrompt {
-				m.prompt += "\n\n" + strings.Join(ps, "\n\n")
-			} else {
-				m.prompt, m.hasPrompt = strings.Join(ps, "\n\n"), true
-			}
-		}
-		if c.holding {
-			c.unhold()
+		if m.hasPrompt {
+			m.quiet = false // a message to deliver: not a quiet reopen
 		}
 		captureBack(c.active)
 		c.carried, c.movedAt = "", time.Now()

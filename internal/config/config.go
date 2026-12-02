@@ -23,8 +23,18 @@ type Config struct {
 	Mode string `json:"mode"`
 	// Notice is the in-chat message shown when a chat is moved.
 	Notice string `json:"notice"`
-	// IdleMigrateMinutes > 0 also moves chats idle that long; 0 = off.
-	IdleMigrateMinutes int `json:"idleMigrateMinutes"`
+	// Prepare: from (limit − Prepare) an account's chats move at their next
+	// safe point, and it takes in no chats from other accounts. Applies to an
+	// account's own limit, and to Threshold when Trigger is proactive. 0 = off.
+	Prepare float64 `json:"prepare"`
+	// TurnOverrun: how far past its limit a running turn may take an account
+	// before switcch stops it and continues it elsewhere (or holds it): a
+	// number of percentage points, or "off" (turns always finish).
+	TurnOverrun string `json:"turnOverrun"`
+	// IdleMove: a chat marked to move that has been idle this many minutes
+	// reopens on its target quietly (no message, no turn); 0 = only with the
+	// next message.
+	IdleMove int `json:"idleMove"`
 	// EventCommand is run (sh -c, JSON event on stdin) when a limit is hit or a
 	// chat's pool is exhausted; "" = off. The router seam (spec §5.9).
 	EventCommand string `json:"eventCommand"`
@@ -62,7 +72,20 @@ func Defaults() Config {
 		ResumeMessage: "[switcch] The usage limit has reset — continue where you left off.",
 		Notify:        "all",
 		ReturnHome:    "auto",
+		Prepare:       5,
+		TurnOverrun:   "0",
+		IdleMove:      2,
 	}
+}
+
+// ParseOverrun reads a turnOverrun value: (points, true), or (0, false) for
+// "off". Empty means the default, 0.
+func ParseOverrun(v string) (float64, bool) {
+	if v == "off" {
+		return 0, false
+	}
+	n, _ := strconv.ParseFloat(v, 64)
+	return n, true
 }
 
 // Path is the config file's location.
@@ -109,7 +132,9 @@ func Load() (Config, error) {
 		{"trigger", c.Trigger},
 		{"threshold", strconv.FormatFloat(c.Threshold, 'f', -1, 64)},
 		{"mode", c.Mode},
-		{"idleMigrateMinutes", strconv.Itoa(c.IdleMigrateMinutes)},
+		{"prepare", strconv.FormatFloat(c.Prepare, 'f', -1, 64)},
+		{"turnOverrun", c.TurnOverrun},
+		{"idleMove", strconv.Itoa(c.IdleMove)},
 		{"notify", c.Notify},
 		{"returnHome", c.ReturnHome},
 	}
@@ -120,6 +145,17 @@ func Load() (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// ValidOverrun checks a turnOverrun value: "off" or 0–50 points.
+func ValidOverrun(v string) error {
+	if v == "off" {
+		return nil
+	}
+	if n, err := strconv.ParseFloat(v, 64); err != nil || !(n >= 0 && n <= 50) {
+		return fmt.Errorf("turnOverrun must be off or a number of percentage points from 0 to 50, got %q", v)
+	}
+	return nil
 }
 
 // Validate checks one key/value without persisting it.
@@ -179,14 +215,25 @@ func Validate(c *Config, key, value string) error {
 		c.ModelNotice = value
 	case "resumeMessage":
 		c.ResumeMessage = value
-	case "idleMigrateMinutes":
+	case "idleMove", "idleMigrateMinutes": // the old name still works
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
-			return fmt.Errorf("idleMigrateMinutes must be 0 or more, got %q", value)
+			return fmt.Errorf("idleMove must be a number of minutes, 0 or more, got %q", value)
 		}
-		c.IdleMigrateMinutes = n
+		c.IdleMove = n
+	case "prepare":
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || n < 0 || n > 50 {
+			return fmt.Errorf("prepare must be a number of percentage points from 0 to 50, got %q", value)
+		}
+		c.Prepare = n
+	case "turnOverrun":
+		if err := ValidOverrun(value); err != nil {
+			return err
+		}
+		c.TurnOverrun = value
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, notice, idleMigrateMinutes, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
 	}
 	return nil
 }

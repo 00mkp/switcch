@@ -72,6 +72,12 @@ func cachePath() string { return filepath.Join(dataHome(), "usage-cache.json") }
 // A 401 triggers one forced credential refresh + retry. On a 429/error it
 // records a backoff and serves the last good reading if there is one.
 func Cached(ctx context.Context, a account.Account) (Usage, time.Time, error) {
+	return CachedMaxAge(ctx, a, 0)
+}
+
+// CachedMaxAge is Cached, but serves a reading only while it is younger than
+// maxAge (0 = the cache's own TTL) — for accounts near their limit.
+func CachedMaxAge(ctx context.Context, a account.Account, maxAge time.Duration) (Usage, time.Time, error) {
 	unlock, err := lock()
 	if err != nil {
 		return Usage{}, time.Time{}, err
@@ -81,7 +87,11 @@ func Cached(ctx context.Context, a account.Account) (Usage, time.Time, error) {
 	cache := loadCache()
 	e, ok := cache[a.Slot]
 	now := nowFn()
-	if ok && !e.ReadAt.IsZero() && now.Sub(e.ReadAt) < serveTTL+jitterFn() {
+	ttl := serveTTL + jitterFn()
+	if maxAge > 0 && maxAge < ttl {
+		ttl = maxAge
+	}
+	if ok && !e.ReadAt.IsZero() && now.Sub(e.ReadAt) < ttl {
 		return e.Usage, e.ReadAt, nil
 	}
 	if ok && now.Before(e.BlockedUntil) {

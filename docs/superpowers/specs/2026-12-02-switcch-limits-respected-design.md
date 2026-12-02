@@ -1,6 +1,6 @@
 # switcch: limits that hold, idle moves, chats that can reach each other — design (2026-12-02)
 
-**Status:** approved 2026-12-02 (user), building as v0.1.9.
+**Status:** shipped in v0.1.9. Also in that release: `switcch list` shows when each window resets and says when a plan has no 5-hour window (the usage response reports `five_hour: null`, e.g. on plans without a session limit); one notification per event (moves, returns, upgrades) instead of one per chat.
 
 **Reported (real use):** (1) idle work chats marked to move never moved — the orchestrator that would have messaged them had moved to personal and could no longer see them; (2) work was set to 95% but a long turn took it to 99%+; the user wants a limit to mean "keep usage left", as general, configurable rules — not fixes for one setup.
 
@@ -11,5 +11,6 @@
 4. **idleMove** (minutes, default 2; `0` = only with the next message): a marked chat that's been idle that long — counted from the later of being marked and its last turn ending, never with background work running — reopens on its target quietly: `claude --resume <id>` with no message, no turn, no usage. Unsent text typed in that chat at that moment is lost (documented).
 5. **Faster checks near a limit:** within 10 points of its line, an account's usage is checked every ~15 s (cache TTL and per-chat poll), instead of up to ~4 min.
 6. **Status line:** a marked chat shows `work → personal · …`.
+7. **Cut needs the session:** the prompt hook now records the session id in the busy marker, so a chat started with `--continue` can still be reopened quietly mid-turn. Stopping a turn on an account without its own limit and with nowhere to go doesn't happen (there's no hold for it): that turn finishes.
 
 Replaces `idleMigrateMinutes` (sent a notice as a prompt, starting a turn) with `idleMove` (quiet); the old key is read as `idleMove` for compatibility.

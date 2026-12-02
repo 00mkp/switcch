@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/00mkp/switcch/internal/account"
+	"github.com/00mkp/switcch/internal/config"
 	"github.com/00mkp/switcch/internal/hooks"
 	"github.com/00mkp/switcch/internal/notice"
 )
@@ -39,6 +40,42 @@ func (c *chat) lineFor(a account.Account) float64 {
 		return a.Limit
 	}
 	return c.line()
+}
+
+// prepareFor is a's prepare margin (its own, else the global one).
+func (c *chat) prepareFor(a account.Account) float64 {
+	if a.Prepare != nil {
+		return *a.Prepare
+	}
+	return c.o.Config.Prepare
+}
+
+// hasLine: a has a usage line switcch keeps it under (its own limit, or the
+// threshold when proactive). Reactive accounts without a limit have none.
+func (c *chat) hasLine(a account.Account) bool {
+	return a.Limit > 0 || c.o.Config.Trigger == "proactive"
+}
+
+// leaveLine is where a's chats start moving (its line minus prepare); an
+// account at/over it takes in no chats from other accounts. 100 = no line.
+func (c *chat) leaveLine(a account.Account) float64 {
+	if !c.hasLine(a) {
+		return 100
+	}
+	return max(c.lineFor(a)-c.prepareFor(a), 1)
+}
+
+// overrunFor is how far past its line a running turn may take a (on=false:
+// turns always finish).
+func (c *chat) overrunFor(a account.Account) (float64, bool) {
+	if !c.hasLine(a) {
+		return 0, false
+	}
+	v := a.Overrun
+	if v == "" {
+		v = c.o.Config.TurnOverrun
+	}
+	return config.ParseOverrun(v)
 }
 
 // bindingWindow is the window of a that must reset before a has room again:
@@ -72,7 +109,7 @@ func (c *chat) homeOverLine() bool {
 		return true
 	}
 	u, err := usageOf(h)
-	return err == nil && peak(u) >= c.lineFor(h)
+	return err == nil && peak(u) >= c.leaveLine(h)
 }
 
 // leaving returns the away record for a move about to happen if it takes the
@@ -84,7 +121,7 @@ func (c *chat) leaving(m *move) *away {
 	if c.active.Slot != h.Slot || m.to.Slot == h.Slot {
 		return nil
 	}
-	at, label := c.bindingWindow(h, c.lineFor(h))
+	at, label := c.bindingWindow(h, c.leaveLine(h))
 	return &away{window: label, resetsAt: at, since: clock(), sticky: m.manual && !c.homeOverLine()}
 }
 
@@ -122,7 +159,7 @@ func (c *chat) homeReady(now time.Time) bool {
 		return false
 	}
 	u, readAt, err := usageFresh(h)
-	return err == nil && readAt.After(freshAfter) && peak(u) < c.lineFor(h)
+	return err == nil && readAt.After(freshAfter) && peakNow(u, now) < c.leaveLine(h)
 }
 
 // checkReturn arms a chat that is away to go home once homeReady (checked at
@@ -138,8 +175,9 @@ func (c *chat) checkReturn(now time.Time) {
 		return
 	}
 	c.returning = true
-	c.armedTo, c.armedLim = &c.o.Pool[0], 100
+	c.armedTo, c.armedLim, c.armedAt = &c.o.Pool[0], 100, clock()
 	_ = os.WriteFile(filepath.Join(c.sigDir, hooks.ArmedFile), []byte(name(c.home())), 0o600)
+	c.writeLabel()
 }
 
 // returnText is the in-chat note for a return home.

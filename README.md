@@ -60,7 +60,7 @@ Start chats:
 switcch work                  # a chat on work; moves to personal if work runs out
 switcch personal              # a chat on personal; pinned, never moves
 switcch work -- --resume      # pick an existing chat (from any account) and continue it on work
-switcch list                  # every account's usage, with its live chats underneath
+switcch list                  # every account's usage and when it resets, with its live chats underneath
 ```
 
 Anything after `--` goes to `claude` unchanged.
@@ -96,16 +96,22 @@ One-off overrides when starting a chat: `--pin` (never move), `--fallback a,b` (
 
 ## Per-account limits and a reserve
 
-Give an account its own line with `switcch limit <account> <1-100>` (`--clear` goes back to the global threshold):
+Give an account its own line with `switcch limit <account> <1-100>` (`--clear` goes back to the global rules):
 
 ```sh
-switcch limit work 95       # work chats move on at 95%
+switcch limit work 95       # keep work under 95%
 switcch limit personal 90   # keep the last 10% of personal in reserve
 ```
 
-- **Chats leave an account at its limit**, and switcch never moves a chat onto an account past its limit (only you can, with `switcch move <account>`), so work chats failing over can't eat personal's reserve.
-- **Nowhere to go?** A chat on an account at its limit (a pinned chat, or one whose other accounts are full too) **holds**: a running turn always finishes, but your next messages are held rather than sent, with a note in the chat, one notification, and `(at limit)` in the status line. Held messages are kept, and sent in order when the account resets or another account in the chat's list has room (in advisory mode, `switcch move` it yourself). If you quit while messages are held, switcch prints them so nothing is lost.
+A limit is held, not just suggested:
+
+- **Chats start moving before it.** From `limit − prepare` (default 5 points: 90% for a 95% limit), an account's chats move at their next safe moment — when their turn ends, with the next message (yours, or one from another chat), or after `idleMove` minutes idle. An account in that zone takes in no chats from other accounts, so nothing lands where it would have to move again. (A hard limit still moves a chat onto any account under its limit.)
+- **A running turn stops at the limit.** With `turnOverrun 0` (default), a turn that takes the account to its limit is stopped and the same conversation continues on an account with room, told to continue where it left off; with nowhere to go the chat holds (below). `turnOverrun 2` lets a turn run 2 points past (97% for 95) first; `off` lets turns always finish. A command that was running when a turn is stopped may run again after the move.
+- **Idle chats don't wait for you.** A chat marked to move that has sat idle `idleMove` minutes (default 2; counted from the later of being marked and its last turn ending; never with background work running) reopens on its new account quietly: same conversation, no message, no turn, no usage. If you were halfway through typing in that chat at that moment, the unsent text is lost. `idleMove 0`: only with the next message. A marked chat's status line shows where it's going: `work → personal · …`.
+- **Nowhere to go?** A chat on an account at its limit (a pinned chat, or one whose other accounts are full too) **holds**: new messages are held rather than sent, with a note in the chat, one notification, and `(at limit)` in the status line. Held messages are kept, and sent in order when the account resets or another account in the chat's list has room (in advisory mode, `switcch move` it yourself). If you quit while messages are held, switcch prints them so nothing is lost.
 - **Need it anyway?** Send `switcch use-reserve` as your message in that chat. That one chat may use the reserve until the account resets, and its held messages are sent now; other chats stay held.
+
+`prepare` and `turnOverrun` are global settings (`switcch config set`), and each account can override them: `switcch limit work 95 --prepare 5 --overrun 2`. Accounts without their own limit use `threshold` as their line when `trigger` is `proactive`. Near a line, switcch checks usage every ~15 seconds instead of every few minutes.
 
 `switcch accounts` shows each account's limit. Running chats pick up changes within about a minute.
 
@@ -122,7 +128,9 @@ If you have a Claude Code status line, `switcch setup` wraps it so switcch chats
 | `trigger` | `proactive` | `proactive`: move chats before the limit, at `threshold`. `reactive`: only when a limit is actually hit. |
 | `threshold` | `90` | Percent (1–100) of the 5-hour or 7-day window, whichever is higher. |
 | `mode` | `auto` | `auto` moves chats; `advisory` only shows a macOS notification. |
-| `idleMigrateMinutes` | `0` | Above 0, also move a marked chat that has been idle this long. |
+| `prepare` | `5` | Points before an account's line where its chats start moving (and it stops taking in others). `0`: none. |
+| `turnOverrun` | `0` | Points past its line a running turn may take an account before it's stopped and continued elsewhere (or held); `off`: turns always finish. |
+| `idleMove` | `2` | Minutes a chat marked to move may sit idle before it reopens on its new account quietly (no message, no turn). `0`: only with the next message. |
 | `modelFallback` | `sonnet` | Models to try on the same account when one model is capped. `""` turns it off. |
 | `waitForReset` | `false` | When every account is out, wait for the first reset and continue the chat. |
 | `notify` | `all` | `all`: heads-up at the threshold, limits and moves; `limits`: no heads-up; `off`: no notifications. Each is sent once per account and event. |

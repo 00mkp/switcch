@@ -311,7 +311,7 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 		}
 		next, err := os.ReadFile(filepath.Join(dir, ArmedFile))
 		if err != nil { // not armed: let the prompt through untouched
-			_ = os.WriteFile(filepath.Join(dir, BusyFile), nil, 0o600)
+			_ = os.WriteFile(filepath.Join(dir, BusyFile), []byte(s.SessionID), 0o600) // the session, for the supervisor
 			return 0, ""
 		}
 		if HasCap(dir, CapIntercepts) {
@@ -321,7 +321,7 @@ func HandleHook(event string, stdin io.Reader, getenv func(string) string) (int,
 		}
 		if err != nil {
 			// Couldn't hand the prompt over — never eat it; let it through.
-			_ = os.WriteFile(filepath.Join(dir, BusyFile), nil, 0o600)
+			_ = os.WriteFile(filepath.Join(dir, BusyFile), []byte(s.SessionID), 0o600) // the session, for the supervisor
 			return 0, ""
 		}
 		return 2, "switcch: moving this chat to " + strings.TrimSpace(string(next)) + " — your message will be sent there"

@@ -48,6 +48,9 @@ type Window struct {
 	Utilization float64
 	ResetsAt    time.Time
 	HasReset    bool
+	// Absent: the plan has no such window (the response reports none), as
+	// opposed to a window at 0%.
+	Absent bool `json:",omitempty"`
 }
 
 // ModelCap is a model-scoped weekly cap (from limits[]).
@@ -69,7 +72,10 @@ type winJSON struct {
 	ResetsAt    *string `json:"resets_at"`
 }
 
-func (w winJSON) toWindow() Window {
+func (w *winJSON) toWindow() Window {
+	if w == nil {
+		return Window{Absent: true} // the plan has no such window
+	}
 	out := Window{Utilization: w.Utilization}
 	if w.ResetsAt != nil {
 		if t, err := time.Parse(time.RFC3339, *w.ResetsAt); err == nil {
@@ -107,8 +113,8 @@ func Fetch(ctx context.Context, accessToken string) (Usage, error) {
 	}
 
 	var raw struct {
-		FiveHour winJSON `json:"five_hour"`
-		SevenDay winJSON `json:"seven_day"`
+		FiveHour *winJSON `json:"five_hour"`
+		SevenDay *winJSON `json:"seven_day"`
 		Limits   []struct {
 			Kind     string  `json:"kind"`
 			Percent  float64 `json:"percent"`

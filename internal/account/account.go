@@ -18,4 +18,8 @@ type Account struct {
 	// Limit (1–100) is this account's own usage line: chats leave it there and
 	// never move onto it past it. 0 = use the global threshold.
 	Limit float64 `json:"limit,omitempty"`
+	// Prepare and Overrun override the global prepare / turnOverrun settings
+	// for this account (nil / "" = use the global one).
+	Prepare *float64 `json:"prepare,omitempty"`
+	Overrun string   `json:"overrun,omitempty"`
 }

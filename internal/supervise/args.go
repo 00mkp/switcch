@@ -101,6 +101,12 @@ func relaunchArgs(orig []string, sp optSpec, model, sid, msg string) []string {
 	if model != "" {
 		out = append(out, "--model", model)
 	}
+	if msg == "" { // reopen quietly: no message, no turn
+		if sid == "" {
+			return out
+		}
+		return append(out, "--resume", sid)
+	}
 	if sid == "" {
 		return append(out, "--continue", "--", msg)
 	}

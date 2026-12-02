@@ -263,11 +263,12 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 	t.Helper()
 	logp := filepath.Join(t.TempDir(), "launches.jsonl")
 	o1, o2, o3, o4, o5, o6, o7, o8, o9 := prepare, usageOf, captureBack, command, claudePath, pollInterval, claudeHelp, stderr, childrenOf
-	o10, o11 := recordSession, chatsOn
+	o10, o11, o13 := recordSession, chatsOn, share
 	t.Cleanup(func() {
 		prepare, usageOf, captureBack, command, claudePath, pollInterval, claudeHelp, stderr, childrenOf = o1, o2, o3, o4, o5, o6, o7, o8, o9
-		recordSession, chatsOn = o10, o11
+		recordSession, chatsOn, share = o10, o11, o13
 	})
+	share = func(account.Account) error { return nil }
 	// Never touch the real registry; a test may watch the records via testRecord.
 	o12 := usageFresh
 	t.Cleanup(func() { usageFresh = o12 })
@@ -602,7 +603,17 @@ func stopped(dir string) {
 	_ = hooks.WriteSignal(dir, hooks.Signal{Kind: hooks.Stopped, SessionID: "sid-1"})
 }
 
-func proactive() config.Config { c := config.Defaults(); return c } // proactive, 90, auto
+// proactive is the pre-v0.1.9 behaviour the older tests describe (proactive,
+// 90, auto; no prepare zone, turns always finish, idle chats wait for a
+// message). The v0.1.9 rules are tested with withRules().
+func proactive() config.Config {
+	c := config.Defaults()
+	c.Prepare, c.TurnOverrun, c.IdleMove = 0, "off", 0
+	return c
+}
+
+// withRules is the default config, v0.1.9 limit rules included.
+func withRules() config.Config { return config.Defaults() }
 
 func TestProactiveSwitchesAtTurnEnd(t *testing.T) {
 	l, _, _, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 91},
@@ -638,27 +649,27 @@ func TestProactiveIdleArmsWithoutRestart(t *testing.T) {
 	}
 }
 
-func TestIdleMigrateAfterMinutes(t *testing.T) {
+func TestIdleMoveIsQuiet(t *testing.T) {
 	c := proactive()
-	c.IdleMigrateMinutes = 5
+	c.IdleMove = 2
 	scriptedArgs = []string{"--resume", "sid-1"} // session known without any hook firing
 	t.Cleanup(func() { scriptedArgs = nil })
-	// 1000x clock: 5 idle minutes ≈ 300ms real; the fake Claude lives 700ms.
+	// 1000x clock: 2 idle minutes ≈ 120ms real; the fake Claude lives 700ms.
 	l, _, _, _ := scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 50}, nil)
 	if len(l) != 1 {
-		t.Fatalf("below threshold an idle chat must stay, got %d", len(l))
+		t.Fatalf("an idle chat that isn't marked to move stays, got %d", len(l))
 	}
 	l, _, _, _ = scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 91}, nil)
 	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
-		t.Fatalf("armed + idle past idleMigrateMinutes must switch, got %+v", l)
+		t.Fatalf("marked + idle past idleMove: moves, got %+v", l)
 	}
-	if sid, _, ok := resumeOf(l[1].Args); !ok || sid != "sid-1" {
-		t.Fatalf("idle migration must resume the same chat, got %v", l[1].Args)
+	if a := l[1].Args; len(a) != 2 || a[0] != "--resume" || a[1] != "sid-1" {
+		t.Fatalf("quietly: the same conversation, no message (no turn): %q", a)
 	}
-	c.IdleMigrateMinutes = 0
+	c.IdleMove = 0
 	l, _, _, _ = scripted(t, c, []account.Account{work, personal}, map[int]float64{1: 91}, nil)
 	if len(l) != 1 {
-		t.Fatalf("idleMigrateMinutes=0 must never move an idle chat, got %d", len(l))
+		t.Fatalf("idleMove=0: only with the next message, got %d", len(l))
 	}
 }
 

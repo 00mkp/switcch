@@ -103,6 +103,10 @@ func Prepare(a account.Account) (string, []string, error) {
 	return dir, env, nil
 }
 
+// Share (re)links account a's profile to the shared config — e.g. after a
+// hot upgrade brings in newly shared items — without touching its login.
+func Share(a account.Account) error { return syncShared(profileDirFn(a), defaultClaudeHome()) }
+
 // liveLoginCurrent: the profile already holds a login at least as new as any
 // copy switcch has (capture-back also syncs switcch's backup from it).
 func liveLoginCurrent(a account.Account) bool {
