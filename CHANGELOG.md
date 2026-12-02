@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.10 — language servers don't block moves
+- A chat whose Claude had started a language server (`gopls`, `pyright`, …) or another long-lived helper was treated as having background work forever, so it never moved automatically — at a turn end or idle — only with your next message. Only background commands (which Claude runs in a shell) now keep a chat from moving; helpers are restarted by Claude after a move.
+
 ## v0.1.9 — limits that hold
 - **A limit is held, not just suggested.** From `limit − prepare` (default 5 points), an account's chats start moving at their next safe moment, and the account takes in no new chats. At the limit, a running turn is stopped and continues on an account with room (or holds) — `turnOverrun` (default `0`; `2` lets it run 2 points past; `off` lets turns finish). Both are global settings with per-account overrides: `switcch limit work 95 --prepare 5 --overrun 2`.
 - **Idle chats move on their own.** A chat waiting to move that has been idle `idleMove` minutes (default 2) reopens on its new account quietly — no message, no turn. Its status line shows `work → personal` while it waits. Replaces `idleMigrateMinutes`.

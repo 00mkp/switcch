@@ -269,6 +269,14 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 		recordSession, chatsOn, share = o10, o11, o13
 	})
 	share = func(account.Account) error { return nil }
+	o15 := procComm
+	t.Cleanup(func() { procComm = o15 })
+	procComm = func(pid int) string {
+		if scriptedComm != nil {
+			return scriptedComm(pid)
+		}
+		return "/bin/zsh" // test children are background shells unless a test says otherwise
+	}
 	o14 := claudeState
 	t.Cleanup(func() { claudeState = o14 })
 	claudeState = func(a account.Account, pid int) (string, string, bool) {
@@ -603,6 +611,7 @@ var (
 	scriptStart      time.Time                                         // the scripted run's fake-clock origin
 	scriptedExe      string                                            // the "installed switcch" (hot upgrade); "" = off
 	scriptedState    func(account.Account, int) (string, string, bool) // Claude's own state for the chat
+	scriptedComm     func(int) string                                  // a child process's executable
 	scriptedHandoffs atomic.Int32                                      // hot upgrades in the current scripted run
 )
 
@@ -767,6 +776,29 @@ func TestTurnEndSwitchWaitsForBackgroundWork(t *testing.T) {
 	}
 	if armed != "personal" {
 		t.Fatalf("the chat must stay armed for its next prompt, armed=%q", armed)
+	}
+}
+
+// A language server (or tool server) Claude starts during a turn isn't
+// background work: it lives as long as the chat and Claude restarts it after
+// a move. It must not keep a marked chat from moving.
+func TestLanguageServerIsNotBackgroundWork(t *testing.T) {
+	var mu sync.Mutex
+	kids := []int{11}
+	scriptedChildren = func(int) []int { mu.Lock(); defer mu.Unlock(); return slices.Clone(kids) }
+	t.Cleanup(func() { scriptedChildren, scriptedComm = nil, nil })
+	scriptedComm = func(pid int) string {
+		if pid == 22 {
+			return "/Users/x/go/bin/gopls"
+		}
+		return "node"
+	}
+	l, _, _, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 91},
+		[]step{{10 * time.Millisecond, busy},
+			{50 * time.Millisecond, func(string) { mu.Lock(); kids = append(kids, 22); mu.Unlock() }},
+			{50 * time.Millisecond, stopped}, {0, when(launched(2), func(string) {})}})
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("gopls started mid-turn: the marked chat still moves at turn end, got %+v", l)
 	}
 }
 

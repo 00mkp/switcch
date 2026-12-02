@@ -647,11 +647,24 @@ func (c *chat) backgroundWork() bool {
 		return false
 	}
 	for _, p := range childrenOf(c.pid) {
-		if !c.baseline[p] {
+		if !c.baseline[p] && shells[filepath.Base(procComm(p))] {
 			return true
 		}
 	}
 	return false
+}
+
+// shells: Claude runs a background command (Bash run_in_background, a
+// monitor, …) in a shell, and that's work a restart would kill. Its other
+// helpers — language servers (gopls, pyright, …) and tool servers — live as
+// long as the chat and are restarted by Claude after a move: not background
+// work, so they never keep a chat from moving.
+var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true}
+
+// procComm is a process's executable (test seam).
+var procComm = func(pid int) string {
+	out, _ := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	return strings.TrimSpace(string(out))
 }
 
 // tick processes pending hook signals and timers; non-nil = move the chat.

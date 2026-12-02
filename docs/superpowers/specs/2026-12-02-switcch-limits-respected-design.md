@@ -11,6 +11,7 @@
 4. **idleMove** (minutes, default 2; `0` = only with the next message): a marked chat that's been idle that long — counted from the later of being marked and its last turn ending, never with background work running — reopens on its target quietly: `claude --resume <id>` with no message, no turn, no usage. Unsent text typed in that chat at that moment is lost (documented).
 5. **Faster checks near a limit:** within 10 points of its line, an account's usage is checked every ~15 s (cache TTL and per-chat poll), instead of up to ~4 min.
 6. **Status line:** a marked chat shows `work → personal · …`.
+8. **Background work = background shells** (v0.1.10): only new child processes of Claude that are shells (Bash `run_in_background`, monitors) count as background work that blocks a move. Long-lived helpers Claude starts mid-turn — language servers (`gopls`), MCP servers — don't: in real use `gopls` kept three chats from returning home indefinitely.
 7. **Cut needs the session:** the prompt hook now records the session id in the busy marker, so a chat started with `--continue` can still be reopened quietly mid-turn. Stopping a turn on an account without its own limit and with nowhere to go doesn't happen (there's no hold for it): that turn finishes.
 
 Replaces `idleMigrateMinutes` (sent a notice as a prompt, starting a turn) with `idleMove` (quiet); the old key is read as `idleMove` for compatibility.
