@@ -377,6 +377,8 @@ type chat struct {
 	exeID            os.FileInfo // the installed switcch this supervisor runs as
 	skipExe          os.FileInfo // an installed switcch that can't take over
 	lastUpgradeCheck time.Time
+	upgrade          chan upgradeCheck // a compatibility check in flight
+	upgradeFails     int               // checks of the current candidate that errored
 }
 
 // move is a decided switch; to is provisional until commit prepares it.
@@ -829,15 +831,27 @@ func Run(ctx context.Context, o Options) error {
 		}
 	}()
 	claude, err := claudePath()
+	if err != nil && adopt != nil && adopt.Claude != "" {
+		claude, err = adopt.Claude, nil // e.g. Claude Code mid-update: use the path it had
+	}
 	if err != nil {
+		if adopt != nil {
+			return Passthrough(adopt.Pid) // can never relaunch: just see Claude through
+		}
 		return fmt.Errorf("claude not found in PATH: %w", err)
 	}
 
 	// Ctrl-C/quit belong to Claude. CATCH (not ignore) them: an ignored signal
 	// would be inherited across exec and Claude would stop responding to Ctrl-C.
+	// Kept caught through a handover (until the exec), so Ctrl-C then can't
+	// kill the supervisor.
 	quiet := make(chan os.Signal, 4)
 	signal.Notify(quiet, os.Interrupt, syscall.SIGQUIT)
-	defer signal.Stop(quiet)
+	defer func() {
+		if !handedOver {
+			signal.Stop(quiet)
+		}
+	}()
 	go func() {
 		for range quiet {
 		}
@@ -855,7 +869,15 @@ func Run(ctx context.Context, o Options) error {
 	var env []string // the next Claude's environment (set by every launch)
 	if adopt != nil {
 		if err := c.restore(*adopt); err != nil {
-			return err
+			return Passthrough(adopt.Pid) // can't supervise it: just see Claude through
+		}
+		if adopt.NextExe != "" && adopt.NextExe != o.Exe {
+			// This binary is the verified one exec'd from a pinned link: that's
+			// what this supervisor runs as, even if another install landed since.
+			if fi, err := os.Stat(adopt.NextExe); err == nil {
+				c.exeID = fi
+			}
+			_ = os.Remove(adopt.NextExe)
 		}
 	} else if _, env, err = prepare(c.active); err != nil {
 		return err
@@ -866,8 +888,7 @@ func Run(ctx context.Context, o Options) error {
 		var exited <-chan error
 		if adopt != nil { // Claude is already running: watch it, don't start one
 			adopt = nil
-			proc, _ = os.FindProcess(c.pid)
-			exited = adoptWait(c.pid)
+			proc, exited = adoptWait(c.pid)
 			_ = os.WriteFile(filepath.Join(sigDir, hooks.CapsFile), []byte(hooks.CapIntercepts+"\n"), 0o600)
 			c.writeLabel()
 			c.record()
@@ -924,10 +945,10 @@ func Run(ctx context.Context, o Options) error {
 					// A new switcch is installed: hand this chat over at a quiet
 					// moment (no turn running). Claude keeps running.
 					if !exists(filepath.Join(sigDir, hooks.BusyFile)) {
-						if exe, ok := c.upgradeReady(); ok {
+						if exe, ok := c.upgradeReady(); ok && len(exited) == 0 { // Claude still running
 							if h, err := c.handoff(exe); err == nil {
 								handedOver = true
-								handedOff.Store(c.pid, exited)
+								handedOff.Store(c.pid, waiter{proc, exited})
 								return h
 							}
 						}

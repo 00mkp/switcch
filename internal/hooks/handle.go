@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Kind is a signal the hook passes to the supervising switcch process.
@@ -73,6 +74,20 @@ func AppendIntercept(dir, sid, prompt string) error {
 // and clears them.
 func TakeIntercepts(dir string) ([]string, string) { return takeList(dir, InterceptsFile) }
 
+// lockList takes the list's lock (best effort: without it, behaviour is as
+// before — a microsecond race between a write and a take).
+func lockList(dir, file string) func() {
+	f, err := os.OpenFile(filepath.Join(dir, file+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+		f.Close()
+		return func() {}
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+}
+
 // AppendHeld adds a held prompt (in order; safe across hook processes).
 func AppendHeld(dir, prompt string) error { return AppendHeldFor(dir, "", prompt) }
 
@@ -91,6 +106,8 @@ func appendList(dir, file, sid, prompt string) error {
 	if err != nil {
 		return err
 	}
+	unlock := lockList(dir, file)
+	defer unlock()
 	f, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -112,7 +129,10 @@ func TakeHeldSession(dir string) (prompts []string, sid string) { return takeLis
 func takeList(dir, file string) (prompts []string, sid string) {
 	p := filepath.Join(dir, file)
 	tmp := p + ".taking"
-	if os.Rename(p, tmp) != nil {
+	unlock := lockList(dir, file)
+	err := os.Rename(p, tmp) // no append can be half-way through it now
+	unlock()
+	if err != nil {
 		return nil, ""
 	}
 	b, _ := os.ReadFile(tmp)

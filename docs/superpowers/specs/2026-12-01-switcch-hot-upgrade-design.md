@@ -1,6 +1,6 @@
 # switcch: hot upgrade + no lost intercepted messages — design (approved 2026-12-01)
 
-**Status:** shipped in v0.1.7.
+**Status:** shipped in v0.1.7. After review: the takeover never depends on re-resolving the launch (the state carries pool, settings, claude path and installed path; fresh ones are used when they resolve); if the chat can't be supervised the new switcch still waits on Claude and passes its exit status through; the candidate binary is pinned by a hard link in the signal dir so the one checked is the one exec'd; the compatibility check runs in the background (with a timeout and 3 tries, then one notification); no handoff once Claude has exited; the held/intercept lists are flock'd.
 
 **Intent (user):** move every chat onto switcch once; from then on, switcch upgrades (and settings) reach running chats without closing them, so work continues while other chats run.
 
@@ -11,7 +11,7 @@
 - **Handoff:** the supervisor writes its state (`handoff.json` in its signal dir: account, session, away/return, armed target, hold + reserve, wait-for-reset, model state, registry bookkeeping, carried message) and `exec`s the new binary with the same argv + `SWITCCH_ADOPT=<state>`. exec keeps the PID, so Claude stays its child and is never touched; the signal dir and its markers (armed/hold/label/held) carry over.
 - **Adopt:** the new binary resolves the launch exactly as at launch (fresh config/registry), skips starting Claude, restores the state, and waits on the running Claude's pid. If exec fails, the old binary adopts in-process (nothing lost).
 - One notification per new version: "switcch vX — N chats updated in place."
-- Interrupt keys during the exec window: SIGINT/SIGQUIT are ignored for the instant of exec (the new process re-catches them).
+- Interrupt keys during the exec window: Ctrl-C stays caught until the exec and is ignored across it; the new process catches Ctrl-C/Ctrl-\\ as it initialises (Go doesn't keep an inherited ignore for SIGQUIT).
 - `SWITCCH_ADOPT` is never passed on to Claude.
 
 ## No lost intercepted messages (#2)

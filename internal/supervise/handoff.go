@@ -11,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/00mkp/switcch/internal/account"
+	"github.com/00mkp/switcch/internal/config"
+	"github.com/00mkp/switcch/internal/hooks"
 	"github.com/00mkp/switcch/internal/notice"
 )
 
@@ -37,7 +40,9 @@ var (
 	schemaOf = func(exe string) (int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		b, err := exec.CommandContext(ctx, exe, "__handoff-schema").Output()
+		cmd := exec.CommandContext(ctx, exe, "__handoff-schema")
+		cmd.WaitDelay = time.Second // a stray child holding stdout can't hang it
+		b, err := cmd.Output()
 		if err != nil {
 			return 0, err
 		}
@@ -46,29 +51,46 @@ var (
 	// adoptWait waits for a Claude this process didn't start (it was started by
 	// the switcch that exec'd into this one, or — when exec failed — by this
 	// same process, whose waiter is still running).
-	adoptWait = func(pid int) <-chan error {
-		if ch, ok := handedOff.LoadAndDelete(pid); ok {
-			return ch.(<-chan error)
+	adoptWait = func(pid int) (*os.Process, <-chan error) {
+		if v, ok := handedOff.LoadAndDelete(pid); ok {
+			w := v.(waiter)
+			return w.proc, w.exited
 		}
+		p, _ := os.FindProcess(pid) // never fails on Unix
 		ch := make(chan error, 1)
 		go func() {
-			p, err := os.FindProcess(pid)
-			if err != nil {
-				ch <- err
-				return
-			}
 			st, err := p.Wait()
-			if err == nil && !st.Success() {
+			switch {
+			case errors.Is(err, syscall.ECHILD):
+				err = nil // already reaped (it ended as the chat was handed over)
+			case err == nil && !st.Success():
 				err = &exec.ExitError{ProcessState: st}
 			}
 			ch <- err
 		}()
-		return ch
+		return p, ch
 	}
 )
 
-// handedOff keeps the waiter of a Claude handed over within this process.
-var handedOff sync.Map // pid → <-chan error
+// handedOff keeps the waiter of a Claude handed over within this process
+// (the in-process fallback when exec fails).
+var handedOff sync.Map // pid → waiter
+
+type waiter struct {
+	proc   *os.Process
+	exited <-chan error
+}
+
+// Passthrough watches an adopted Claude to its end when the chat can't be
+// supervised (the handover couldn't be completed): Claude is never stranded,
+// and its exit status is passed through.
+func Passthrough(pid int) error {
+	if pid <= 1 {
+		return errors.New("switcch: lost track of this chat's Claude")
+	}
+	_, ch := adoptWait(pid)
+	return exitErr(<-ch)
+}
 
 type savedAway struct {
 	Window   string    `json:"window"`
@@ -109,6 +131,31 @@ type state struct {
 	Baseline        map[int]bool      `json:"baseline,omitempty"`
 	Carried         string            `json:"carried,omitempty"`
 	MovedAt         time.Time         `json:"movedAt"`
+
+	// The launch itself, for when the new switcch can't re-resolve it.
+	Pool       []account.Account `json:"pool,omitempty"`
+	Config     *config.Config    `json:"config,omitempty"`
+	ClaudeArgs []string          `json:"claudeArgs,omitempty"`
+	Claude     string            `json:"claude,omitempty"`
+	Exe        string            `json:"exe,omitempty"`     // the installed (stable) path
+	NextExe    string            `json:"nextExe,omitempty"` // the verified binary that was exec'd
+}
+
+// ReadHandoff returns the launch a previous switcch handed over (pool,
+// settings, claude args, installed path) and its Claude's pid.
+func ReadHandoff(p string) (Options, int, error) {
+	s, err := readState(p)
+	if err != nil {
+		return Options{}, s.Pid, err
+	}
+	o := Options{Pool: s.Pool, ClaudeArgs: s.ClaudeArgs, Exe: s.Exe}
+	if s.Config != nil {
+		o.Config = *s.Config
+	}
+	if len(o.Pool) == 0 {
+		o.Pool = []account.Account{s.Active}
+	}
+	return o, s.Pid, nil
 }
 
 func (c *chat) save() state {
@@ -153,6 +200,9 @@ func (c *chat) restore(s state) error {
 			c.active = c.o.Pool[i] // the account as it is now (limit, alias)
 		}
 	}
+	if s.ArmedTo != 0 && c.armedTo == nil && !c.returning {
+		_ = os.Remove(filepath.Join(c.sigDir, hooks.ArmedFile)) // its target left the pool
+	}
 	return nil
 }
 
@@ -179,9 +229,24 @@ func readState(p string) (state, error) {
 }
 
 // upgradeReady (once per usage poll) reports a newly installed switcch that
-// can take this chat over. One that can't is reported once, then ignored.
+// can take this chat over — as a hard link pinned in the signal dir, so the
+// binary that's checked is exactly the one exec'd. The check runs in the
+// background: a slow or broken binary never holds up the chat. One that can't
+// take over (or can't answer) is reported once, then ignored.
 func (c *chat) upgradeReady() (string, bool) {
-	if c.o.Exe == "" || time.Since(c.lastUpgradeCheck) < usagePollInterval {
+	if c.o.Exe == "" {
+		return "", false
+	}
+	if c.upgrade != nil { // a check is running
+		select {
+		case r := <-c.upgrade:
+			c.upgrade = nil
+			return c.upgradeResult(r)
+		default:
+			return "", false
+		}
+	}
+	if time.Since(c.lastUpgradeCheck) < usagePollInterval {
 		return "", false
 	}
 	c.lastUpgradeCheck = time.Now()
@@ -189,24 +254,55 @@ func (c *chat) upgradeReady() (string, bool) {
 	if err != nil || c.exeID == nil || os.SameFile(fi, c.exeID) || (c.skipExe != nil && os.SameFile(fi, c.skipExe)) {
 		return "", false
 	}
-	n, err := schemaOf(c.o.Exe)
-	if err != nil {
-		return "", false // e.g. still being written: try again next time
+	next := filepath.Join(c.sigDir, "switcch-next")
+	_ = os.Remove(next)
+	if err := os.Link(c.o.Exe, next); err != nil {
+		next = c.o.Exe // another filesystem: check and exec the path itself
 	}
-	if n < StateSchema {
-		c.skipExe = fi
-		if c.o.Config.Notify != "off" {
-			notice.Post(c.mroot, notice.Event{Key: "upgrade-skip:" + fi.ModTime().String(), Text: "A new switcch is installed but can't take over running chats from this version — restart a chat to use it."}, send)
-		}
+	pinned, err := os.Stat(next)
+	if err != nil {
 		return "", false
 	}
-	return c.o.Exe, true
+	ch := make(chan upgradeCheck, 1)
+	c.upgrade = ch
+	check := schemaOf
+	go func() {
+		n, err := check(next)
+		ch <- upgradeCheck{exe: next, fi: pinned, schema: n, err: err}
+	}()
+	return "", false
+}
+
+type upgradeCheck struct {
+	exe    string
+	fi     os.FileInfo
+	schema int
+	err    error
+}
+
+func (c *chat) upgradeResult(r upgradeCheck) (string, bool) {
+	if r.err == nil && r.schema >= StateSchema {
+		return r.exe, true
+	}
+	if r.err != nil {
+		c.upgradeFails++
+		if c.upgradeFails < 3 {
+			return "", false // maybe still being written: try again next time
+		}
+	}
+	c.upgradeFails, c.skipExe = 0, r.fi
+	if c.o.Config.Notify != "off" {
+		notice.Post(c.mroot, notice.Event{Key: "upgrade-skip:" + r.fi.ModTime().String(), Text: "A new switcch is installed but can't take over running chats from this version — restart a chat to use it."}, send)
+	}
+	return "", false
 }
 
 // handoff saves the chat's state for the new binary.
 func (c *chat) handoff(exe string) (*Handoff, error) {
 	s := c.save()
 	s.Root = filepath.Dir(c.sigDir)
+	cfg := c.o.Config
+	s.Pool, s.Config, s.ClaudeArgs, s.Claude, s.Exe, s.NextExe = c.o.Pool, &cfg, c.o.ClaudeArgs, c.claude, c.o.Exe, exe
 	b, err := json.Marshal(s)
 	if err != nil {
 		return nil, err
@@ -227,6 +323,11 @@ func (c *chat) announceUpgrade() {
 		return
 	}
 	key := "upgraded:" + c.o.Version
+	if c.exeID != nil {
+		if s, ok := c.exeID.Sys().(*syscall.Stat_t); ok {
+			key += ":" + strconv.FormatUint(s.Ino, 10) // this install, not every build of the version
+		}
+	}
 	n := notice.Bump(c.mroot, key, time.Time{})
 	send("switcch", fmt.Sprintf("switcch %s — %s updated in place, no restart needed.", c.o.Version, chats(n)), key, "switcch")
 }

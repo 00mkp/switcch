@@ -3,7 +3,7 @@
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
 ## v0.1.7 — upgrades without restarting chats
-- **Hot upgrade.** After `go install …@latest && switcch setup`, every running switcch chat switches to the new switcch at its next quiet moment (no turn running). Claude keeps running and the conversation is untouched; the account, return-home, hold and held messages, reserve and wait-for-reset state all carry over. A new switcch that can't take a chat over leaves it running (one notification: restart it to update). Works from v0.1.7 on: chats started on older versions need one restart.
+- **Hot upgrade.** After `go install …@latest && switcch setup`, every running switcch chat switches to the new switcch within about a minute, at a quiet moment (no turn running). Claude keeps running and the conversation is untouched; the account, return-home, hold and held messages, reserve and wait-for-reset state all carry over. A new switcch that can't take a chat over leaves it running on the old one (one notification: restart it to update); if a takeover can't complete, Claude is still seen through to the end, never stranded. Works from v0.1.7 on: chats started on older versions need one restart.
 - **No lost messages while a chat moves.** Several messages typed while a chat is about to move are all carried, in order (before, the last replaced the others).
 
 ## v0.1.6 — per-account limits and a reserve

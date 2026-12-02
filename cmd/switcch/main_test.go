@@ -652,3 +652,26 @@ func TestTakeEnvRemovesIt(t *testing.T) {
 		t.Fatalf("read once and removed (never passed on to Claude): %q %v", v, env)
 	}
 }
+
+// The new switcch must take the chat over even when the launch can't be
+// re-resolved (account removed, config broken): from the handed-over state.
+func TestAdoptSurvivesUnresolvableLaunch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // empty registry: "work" is unknown now
+	dir := t.TempDir()
+	st := filepath.Join(dir, "handoff.json")
+	pool := []account.Account{{Slot: 2, Email: "w@x.com", Alias: "work"}}
+	b, _ := json.Marshal(map[string]any{"schema": supervise.StateSchema, "sigDir": dir, "pid": 4242,
+		"pool": pool, "config": config.Defaults(), "claudeArgs": []string{"--model", "opus"}, "exe": "/bin/switcch"})
+	_ = os.WriteFile(st, b, 0o600)
+	o1, o2 := superviseRun, adoptState
+	t.Cleanup(func() { superviseRun, adoptState = o1, o2 })
+	adoptState = st
+	var got supervise.Options
+	superviseRun = func(_ context.Context, o supervise.Options) error { got = o; return nil }
+	if err := run([]string{"work", "--", "--model", "opus"}); err != nil {
+		t.Fatalf("adopt must not fail on launch resolution: %v", err)
+	}
+	if got.Adopt != st || len(got.Pool) != 1 || got.Pool[0].Slot != 2 || got.Exe != "/bin/switcch" || !slices.Equal(got.ClaudeArgs, []string{"--model", "opus"}) {
+		t.Fatalf("adopted from the handed-over state: %+v", got)
+	}
+}

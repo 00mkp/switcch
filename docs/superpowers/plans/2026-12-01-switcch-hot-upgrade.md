@@ -11,7 +11,7 @@
 - New hook ↔ old supervisor and old hook ↔ new supervisor both keep working.
 
 ## Review Focus
-- State that doesn't survive: anything in `chat` not saved/restored. → `TestHandoffKeepsState`.
+- State that doesn't survive: anything in `chat` not saved/restored. → `TestHandoffStateCoversChat`, `TestHandoffKeepsHoldAndHeldMessages`.
 - The old supervisor's leftover goroutines/defers (sigDir removal!) on handoff. → `TestHotUpgradeKeepsClaudeRunning`.
 - Exec failure fallback; SWITCCH_ADOPT leaking to Claude. → main tests.
 - Several messages typed while armed: all delivered in order. → `TestInterceptsAllDelivered`.
@@ -23,4 +23,4 @@ hooks: `CapsFile`, list append/take helpers (shared with held); hook appends whe
 `Options.Exe/Adopt/Version`, `Handoff` error, `StateSchema`, save/restore, `adoptWait`, safe-point check, schema check seam, notification. Tests: keeps Claude running and supervising (move after adopt), keeps state (hold + held message, away), not while busy, incompatible schema, real file-replacement detection. Commit.
 
 ### Task 3: main wiring + e2e
-`__handoff-schema`; launch passes Exe/Adopt/Version, unsets SWITCCH_ADOPT; exec on Handoff with fallback. Real e2e with two built binaries and a fake claude. README. Review, release v0.1.7.
+`__handoff-schema`; launch passes Exe/Adopt/Version, unsets SWITCCH_ADOPT; exec on Handoff with fallback. Real-OS check of exec keeping the child (standalone probe, done; not in the repo); first real upgrade verified with the user on a live chat after release. README, CHANGELOG, docs pass. Review, release v0.1.7.

@@ -438,6 +438,9 @@ func unknownRefError(ref string) error {
 }
 
 func run(args []string) error {
+	if adoptState != "" { // exec'd by a running chat's switcch (hot upgrade)
+		return runAdopt(args)
+	}
 	cmd, err := route(args)
 	if err != nil {
 		return err
@@ -663,6 +666,45 @@ func run(args []string) error {
 // anything it runs never inherit it.
 var adoptState = takeEnv("SWITCCH_ADOPT", os.Getenv, os.Unsetenv)
 
+func init() {
+	if adoptState != "" {
+		// Taking over a running chat: Ctrl-C / Ctrl-\ belong to Claude from the
+		// first instant (Go's default for SIGQUIT would dump and exit).
+		ch := make(chan os.Signal, 4)
+		signal.Notify(ch, os.Interrupt, syscall.SIGQUIT)
+		go func() {
+			for range ch {
+			}
+		}()
+	}
+}
+
+// runAdopt takes over a chat a previous switcch handed over (hot upgrade). It
+// never fails for launch reasons: it uses the launch as it resolves now (fresh
+// settings and accounts) when it can, the handed-over one when it can't, and
+// if the chat can't be supervised at all it still sees Claude through.
+func runAdopt(args []string) error {
+	o, pid, err := supervise.ReadHandoff(adoptState)
+	if err != nil {
+		return supervise.Passthrough(pid)
+	}
+	o.Adopt, o.Version = adoptState, currentVersion()
+	if cmd, err := route(args); err == nil && cmd.kind == "launch" {
+		if store, err := account.Load(); err == nil {
+			if a, err := store.Resolve(cmd.ref); err == nil {
+				if pool, err := resolvePool(store, a, cmd); err == nil && pool[0].Slot == o.Pool[0].Slot {
+					o.Pool = pool
+					o.Reload = makeReload(cmd, a)
+					if cfg, err := effectiveConfig(cmd); err == nil {
+						o.Config = cfg
+					}
+				}
+			}
+		}
+	}
+	return runSupervised(o)
+}
+
 func takeEnv(k string, getenv func(string) string, unsetenv func(string) error) string {
 	v := getenv(k)
 	if v != "" {
@@ -693,7 +735,8 @@ func runSupervised(o supervise.Options) error {
 		env := append(os.Environ(), "SWITCCH_ADOPT="+h.State)
 		_ = execve(h.Exe, append([]string{h.Exe}, os.Args[1:]...), env)
 		signal.Reset(os.Interrupt, syscall.SIGQUIT)
-		o.Adopt = h.State // exec failed: adopt in this process
+		// exec failed: adopt in this process (still this version: no "updated").
+		o.Adopt, o.Version = h.State, ""
 	}
 }
 

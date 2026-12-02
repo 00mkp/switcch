@@ -3,8 +3,12 @@
 package supervise
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/00mkp/switcch/internal/account"
 	"github.com/00mkp/switcch/internal/config"
+	"github.com/00mkp/switcch/internal/hooks"
 )
 
 // installed sets up a fake installed switcch for hot-upgrade tests; replace()
@@ -132,5 +137,72 @@ func TestHandoffStateCoversChat(t *testing.T) {
 		if a, b := fmt.Sprintf("%+v", cv.Field(i)), fmt.Sprintf("%+v", dv.Field(i)); a != b {
 			t.Errorf("chat.%s is not carried across a hot upgrade (%s → %s): save/restore it, or list it as rebuilt", f, a, b)
 		}
+	}
+}
+
+// A Claude this process can't wait for (already reaped, or not our child) is
+// treated as ended — not as an error printed into the terminal.
+func TestAdoptWaitNotOurChild(t *testing.T) {
+	_, ch := adoptWait(1)
+	select {
+	case err := <-ch:
+		if err != nil {
+			t.Fatalf("ECHILD must read as a quiet end, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("adoptWait blocked on a pid that isn't our child")
+	}
+}
+
+// The new switcch can't restore the state: it still watches Claude to the end
+// and passes its exit status through — Claude is never stranded.
+func TestAdoptFailurePassesThrough(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "sleep 0.2; exit 3")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "handoff.json")
+	b, _ := json.Marshal(map[string]any{"schema": StateSchema + 1, "sigDir": dir, "pid": cmd.Process.Pid})
+	_ = os.WriteFile(p, b, 0o600)
+	err := Run(context.Background(), Options{Pool: []account.Account{work}, Config: config.Defaults(), Adopt: p})
+	var ee *ExitError
+	if !errors.As(err, &ee) || ee.Code != 3 {
+		t.Fatalf("Claude's own exit status, got %v", err)
+	}
+}
+
+func TestSchemaCheckDoesNotStallTheChat(t *testing.T) {
+	// The check takes 3 s; the fake Claude lives 700 ms. A supervisor stuck
+	// in the check would miss the hard limit until Claude had exited.
+	replace := installed(t, StateSchema)
+	schemaOf = func(string) (int, error) { time.Sleep(3 * time.Second); return StateSchema, nil }
+	l, _, _, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 50},
+		[]step{{10 * time.Millisecond, busy}, {10 * time.Millisecond, stopped}, {0, replace},
+			{100 * time.Millisecond, first(hardLimit)}})
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("a slow compatibility check must not hold up the chat: %+v", l)
+	}
+}
+
+func TestUnanswerableSwitcchNotifiedOnce(t *testing.T) {
+	replace := installed(t, StateSchema)
+	schemaOf = func(string) (int, error) { return 0, errors.New("not a switcch") }
+	_, _, notes, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 50},
+		[]step{{10 * time.Millisecond, busy}, {10 * time.Millisecond, stopped}, {0, replace}, {0, after(400, func(string) {})}})
+	if scriptedHandoffs.Load() != 0 || strings.Count(strings.Join(notes, "\n"), "restart") != 1 {
+		t.Fatalf("handoffs=%d; one restart notice expected: %q", scriptedHandoffs.Load(), notes)
+	}
+}
+
+func TestRestoreClearsArmedTargetThatIsGone(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, hooks.ArmedFile), []byte("other"), 0o600)
+	c := &chat{o: Options{Pool: []account.Account{work, personal}}, sigDir: dir}
+	if err := c.restore(state{Schema: StateSchema, Active: work, Pid: 9, ArmedTo: other.Slot}); err != nil {
+		t.Fatal(err)
+	}
+	if c.armedTo != nil || exists(filepath.Join(dir, hooks.ArmedFile)) {
+		t.Fatal("an armed target no longer in the pool: disarmed, marker removed")
 	}
 }

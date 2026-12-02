@@ -1,7 +1,7 @@
 # Design — `switcch`: a per-session Claude account pooler
 
 **Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.7. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
-**Author:** Claude (with the author)
+**Author:** Claude, with the project's author
 **Date:** 2026-11-04
 **Name:** `switcch` — "switch" with Claude Code's `cc` inside.
 
@@ -11,7 +11,7 @@
 
 **This is a general, installable open-source tool — not bespoke software for one setup.** Anyone with more than one Claude subscription (a personal plan + a work/team seat, two orgs, etc.) can install it, register their own accounts, define their own pools, and get the same behavior. Nothing about specific accounts, directories, or the words "personal"/"work" is hardcoded — those are just how the motivating user happens to configure it. The design below must stay general; the scenario that follows is its test case, not its scope.
 
-**Motivating example (the design's test case):** the author runs 20+ concurrent Claude Code sessions across unrelated contexts (work, school, academic research, personal). Today they all draw on a single personal Max 20x account, so they routinely hit usage limits and has to ration or spill work to other providers. He now has a second Claude account — a work **Premier/Team seat** with its own usage — and wants to use that extra usage **for work only**, while keeping one identical config/tool/connector surface and never thinking about account management.
+**Motivating example (the design's test case):** the author runs 20+ concurrent Claude Code sessions across unrelated contexts (work, school, academic research, personal). Today they all draw on a single personal Max 20x account, so they routinely hit usage limits and have to ration or spill work to other providers. They now have a second Claude account — a work **Premier/Team seat** with its own usage — and wants to use that extra usage **for work only**, while keeping one identical config/tool/connector surface and never thinking about account management.
 
 The hard part is a combination no existing tool delivers: **many simultaneously-running sessions, each pinned to a specific account or pool, with seamless mid-conversation failover for the ones that are allowed to switch — and an absolute guarantee that personal/academic sessions never touch the work seat or come under work-org management.**
 

@@ -34,7 +34,7 @@ go install github.com/00mkp/switcch/cmd/switcch@latest
 switcch setup
 ```
 
-Keep working: every running switcch chat switches to the new version by itself at its next quiet moment (between turns). Claude keeps running and the conversation isn't touched; nothing to restart. (This works for chats started on v0.1.7 or later; older chats need one restart.) Settings changes reach running chats on their own too. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Keep working: every running switcch chat switches to the new version by itself within about a minute, at a quiet moment (between turns). Claude keeps running and the conversation isn't touched; nothing to restart. (This works for chats started on v0.1.7 or later; older chats need one restart.) Settings changes reach running chats on their own too. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Quick start
 
