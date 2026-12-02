@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.8 — no more surprise `/login`s
+- **switcch no longer logs your chats out.** Each account's login is shared by its chats and every token refresh retires the previous one. switcch's usage check used to refresh an expired login (chats idle overnight) and keep the new one to itself, and launching or moving a chat replaced the account's login under the others — either left every chat on the account asking for `/login`. Now the login belongs to the chats: switcch never refreshes or replaces a login a running chat holds (while they sit idle, usage keeps showing the last reading until a chat is used), refreshes the login of an account with no chat on it only under Claude's own refresh lock (writing the new one back where the next chat finds it), and never overwrites a login it can't read.
+
 ## v0.1.7 — upgrades without restarting chats
 - **Hot upgrade.** After `go install …@latest && switcch setup`, every running switcch chat switches to the new switcch within about a minute, at a quiet moment (no turn running). Claude keeps running and the conversation is untouched; the account, return-home, hold and held messages, reserve and wait-for-reset state all carry over. A new switcch that can't take a chat over leaves it running on the old one (one notification: restart it to update); if a takeover can't complete, Claude is still seen through to the end, never stranded. Works from v0.1.7 on: chats started on older versions need one restart.
 - **No lost messages while a chat moves.** Several messages typed while a chat is about to move are all carried, in order (before, the last replaced the others).

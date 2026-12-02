@@ -35,72 +35,86 @@ var (
 	profileDirFn      = profile.Dir
 	defaultClaudeHome = func() string { home, _ := os.UserHomeDir(); return filepath.Join(home, ".claude") }
 	recoverCred       = credsync.Recover
+	profileLogin      = credsync.ProfileLogin
 )
 
 // Prepare readies account a's isolated profile and returns its CLAUDE_CONFIG_DIR
-// and the environment to launch Claude Code with. It refreshes the credential if
-// expired (persisting the rotated blob), seeds the profile, and syncs shared config.
+// and the environment to launch Claude Code with.
+//
+// Chats on an account share its profile, and the login there belongs to Claude:
+// Claude refreshes it, and every refresh retires the previous token for every
+// chat holding it. So a login already in the profile is left alone (never
+// refreshed or replaced here) unless switcch's copy is genuinely newer. A login
+// is written only under Claude's own refresh lock, so a chat refreshing at that
+// moment can't lose its new token.
 func Prepare(a account.Account) (string, []string, error) {
-	cred, err := currentCred(a) // capture-back: read Claude's rotated token before the seed clears it
-	if err != nil {
-		return "", nil, fmt.Errorf("launch: load credential for slot %d: %w", a.Slot, err)
-	}
-	blob, err := credblob.Parse([]byte(cred))
-	if err != nil {
-		return "", nil, fmt.Errorf("launch: parse credential: %w", err)
-	}
 	dir := profileDirFn(a)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
-	if blob.IsExpired(time.Now()) {
+	if !liveLoginCurrent(a) {
 		if err := withRefreshLock(dir, func() error {
-			// Re-read inside the lock: another holder may have refreshed while we
-			// waited, and refreshing from the pre-lock (now-spent) token would
-			// double-spend the rotating refresh token and kill a healthy account.
-			fresh, err := currentCred(a)
+			if liveLoginCurrent(a) {
+				return nil // a chat put a current login there while we waited
+			}
+			cred, err := currentCred(a) // capture-back: the freshest copy
 			if err != nil {
-				return err
+				return fmt.Errorf("load credential for slot %d: %w", a.Slot, err)
 			}
-			fb, err := credblob.Parse([]byte(fresh))
+			fb, err := credblob.Parse([]byte(cred))
 			if err != nil {
-				return err
+				return fmt.Errorf("parse credential: %w", err)
 			}
-			if !fb.IsExpired(time.Now()) {
-				cred = fresh // someone else already refreshed; use theirs
-				return nil
-			}
-			tr, err := refresh(context.Background(), fb.RefreshToken())
-			if errors.Is(err, oauth.ErrInvalidGrant) {
-				// Dead lineage (rotated by a session outside switcch); self-heal
-				// from the live login if this account is it.
-				if rec, rerr := recoverCred(a); rerr == nil {
-					cred = rec
-					return nil
+			// Refreshing here is safe: no chat holds this token (the profile has
+			// no current login), and we hold the lock.
+			if fb.IsExpired(time.Now()) {
+				tr, err := refresh(context.Background(), fb.RefreshToken())
+				if errors.Is(err, oauth.ErrInvalidGrant) {
+					// Dead lineage (rotated outside switcch); self-heal from the
+					// live login if this account is it.
+					rec, rerr := recoverCred(a)
+					if rerr != nil {
+						return fmt.Errorf("refresh slot %d: %w", a.Slot, err)
+					}
+					return seed(a, rec)
+				}
+				if err != nil {
+					return fmt.Errorf("refresh slot %d: %w", a.Slot, err)
+				}
+				fb.ApplyRefresh(tr.AccessToken, tr.RefreshToken, tr.ExpiresIn, tr.Scopes)
+				nb, err := fb.Marshal()
+				if err != nil {
+					return err
+				}
+				cred = string(nb)
+				if err := writeBackupCred(a.Slot, cred); err != nil {
+					return err
 				}
 			}
-			if err != nil {
-				return err
-			}
-			fb.ApplyRefresh(tr.AccessToken, tr.RefreshToken, tr.ExpiresIn, tr.Scopes)
-			nb, err := fb.Marshal()
-			if err != nil {
-				return err
-			}
-			cred = string(nb)
-			return writeBackupCred(a.Slot, cred)
+			return seed(a, cred)
 		}); err != nil {
-			return "", nil, fmt.Errorf("launch: refresh slot %d: %w", a.Slot, err)
+			return "", nil, fmt.Errorf("launch: %w", err)
 		}
-	}
-	if err := seed(a, cred); err != nil {
-		return "", nil, err
 	}
 	if err := syncShared(dir, defaultClaudeHome()); err != nil {
 		return "", nil, err
 	}
 	env := append([]string{"CLAUDE_CONFIG_DIR=" + dir}, profile.ScrubEnv(os.Environ())...)
 	return dir, env, nil
+}
+
+// liveLoginCurrent: the profile already holds a login at least as new as any
+// copy switcch has (capture-back also syncs switcch's backup from it).
+func liveLoginCurrent(a account.Account) bool {
+	live, ok := profileLogin(a)
+	if !ok {
+		return false
+	}
+	if live == "" {
+		return true // there but unreadable (keychain locked): never overwrite it
+	}
+	cur, err := currentCred(a)
+	return err != nil || credsync.ExpiresAtMs(live) >= credsync.ExpiresAtMs(cur)
 }
 
 // Exec replaces the current process with `claude` running under the prepared env.

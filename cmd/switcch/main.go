@@ -118,7 +118,11 @@ func renderList(accts []account.Account, sessions []session.Session, usageOf fun
 				}
 			}
 		} else {
-			fmt.Fprintf(&b, "   usage unavailable (%s) — try `switcch add` to re-register\n", shortErr(err))
+			if errors.Is(err, usage.ErrLoginInUse) {
+				fmt.Fprintf(&b, "   usage not checked yet — it shows once a chat on this account is used\n")
+			} else {
+				fmt.Fprintf(&b, "   usage unavailable (%s) — try `switcch add` to re-register\n", shortErr(err))
+			}
 		}
 		for _, s := range sessions {
 			if s.Slot == a.Slot {

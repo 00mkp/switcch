@@ -165,6 +165,18 @@ func peak(u usage.Usage) float64 {
 	return max(u.FiveHour.Utilization, u.SevenDay.Utilization)
 }
 
+// peakNow is peak without windows whose reset has already passed (a reading
+// from before the reset, served while it can't be refreshed).
+func peakNow(u usage.Usage, now time.Time) float64 {
+	p := 0.0
+	for _, w := range []usage.Window{u.FiveHour, u.SevenDay} {
+		if !(w.HasReset && !w.ResetsAt.After(now)) {
+			p = max(p, w.Utilization)
+		}
+	}
+	return p
+}
+
 // next returns the first pool account other than active that isn't skipped and
 // whose usage is below limit (unknown usage counts as available), or nil.
 // Requiring targets to be under the same line that triggered the switch, and
@@ -179,7 +191,7 @@ func next(pool []account.Account, active account.Account, usageOf func(account.A
 		if a.Limit > 0 && a.Limit < lim {
 			lim = a.Limit // the target's own line (e.g. a reserve) also applies
 		}
-		if u, err := usageOf(a); err == nil && peak(u) >= lim {
+		if u, err := usageOf(a); err == nil && peakNow(u, clock()) >= lim {
 			continue
 		}
 		return &pool[i]

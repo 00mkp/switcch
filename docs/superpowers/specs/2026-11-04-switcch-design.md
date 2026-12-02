@@ -1,6 +1,6 @@
 # Design — `switcch`: a per-session Claude account pooler
 
-**Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.7. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
+**Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.8. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
 **Author:** Claude, with the project's author
 **Date:** 2026-11-04
 **Name:** `switcch` — "switch" with Claude Code's `cc` inside.
@@ -146,7 +146,7 @@ No library, no provider knowledge, no router logic inside switcch. The counterpa
 - Test strategy (incl. a "remember a number, hit the limit, confirm context survives the switch" end-to-end check).
 - Packaging/release in the user's house style (README voice, LICENSE, PR flow, spec committed first).
 
-## 10. What changed since this design (as shipped, through v0.1.7)
+## 10. What changed since this design (as shipped, through v0.1.8)
 
 - **§5.3 notices:** a one-line note in the conversation itself (`[switcch] …`) plus macOS notifications from a small "switcch" notifier app — one per account and event, not per chat (`notify all|limits|off`).
 - **§5.3 model-cap fallback:** shipped, default `sonnet`; `modelFallback ""` turns it off.
@@ -155,4 +155,5 @@ No library, no provider knowledge, no router logic inside switcch. The counterpa
 - **§5.7 reserve — reversed:** v0.1.6 adds per-account limits (`switcch limit`). A chat with nowhere to go holds at its account's limit (messages kept, sent at the reset), and `switcch use-reserve` in a chat spends the reserve for that chat only. Failover never moves a chat onto an account past its limit.
 - **§5.8 overlays:** not built. Per-account settings remain a backlog item; folder-level `.claude/settings.json` covers it today.
 - **§5.2 folder rules:** not built (post-v1, as planned).
+- **§7 credential refresh:** "failover rewrites the session's profile credential" is gone. Chats on an account share its profile and Claude owns that login; switcch never refreshes or replaces a login a chat can be using (v0.1.8; see `2026-12-02-switcch-login-ownership-design.md`).
 - **Not in this design, added later:** chats return to their home account after its reset (v0.1.3); `switcch move` typed in a chat (v0.1.3); MCP servers, folder trust and preferences carried into every account (v0.1.1–v0.1.2); settings picked up by running chats (v0.1.5); hot upgrade — running chats switch to a newly installed switcch without restarting Claude (v0.1.7).

@@ -81,6 +81,30 @@ var readProfileKeychain = func(a account.Account) (string, error) {
 	return keychain.Read(keychain.ServiceName(profile.Dir(a)))
 }
 
+// ProfileLogin returns the login in the account's profile — where Claude reads
+// and refreshes it: its keychain entry, else a seeded .credentials.json Claude
+// hasn't migrated yet. ok=false: no login there (no chat can be using one).
+// A login here belongs to Claude: switcch must never spend its refresh token.
+//
+// A keychain that can't be read (locked, access denied) reports ("", true): a
+// login may be there, so it's treated as in use and left alone.
+func ProfileLogin(a account.Account) (string, bool) {
+	kc, err := readProfileKeychain(a)
+	switch {
+	case err == nil && kc != "":
+		return kc, true
+	case err != nil && !errors.Is(err, keychain.ErrNotFound):
+		return "", true
+	}
+	if b, err := os.ReadFile(filepath.Join(profile.Dir(a), ".credentials.json")); err == nil && len(b) > 0 {
+		return string(b), true
+	}
+	return "", false
+}
+
+// ExpiresAtMs is a credential's access-token expiry (ms since epoch; 0 = unknown).
+func ExpiresAtMs(cred string) int64 { return expiresAtMs(cred) }
+
 // Current returns the freshest credential for the account: the profile keychain
 // entry when it exists and is newer than the file backup (syncing the backup),
 // else the file backup. Errors only when neither source is available.

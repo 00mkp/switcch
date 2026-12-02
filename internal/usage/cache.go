@@ -16,6 +16,7 @@ import (
 	"github.com/00mkp/switcch/internal/credsync"
 	"github.com/00mkp/switcch/internal/oauth"
 	"github.com/00mkp/switcch/internal/profile"
+	"github.com/00mkp/switcch/internal/session"
 )
 
 // Test seams / tunables.
@@ -27,6 +28,23 @@ var (
 	forceRefresh = defaultForceRefresh
 	oauthRefresh = oauth.Refresh
 	recoverCred  = credsync.Recover
+	profileLogin = credsync.ProfileLogin
+	seedProfile  = profile.Seed
+	// chatsOnSlot counts running switcch chats on an account (their Claude
+	// holds its login).
+	chatsOnSlot = func(slot int) int {
+		l, err := session.List()
+		if err != nil {
+			return 1 // unknown: assume a chat holds it
+		}
+		n := 0
+		for _, s := range l {
+			if s.Slot == slot {
+				n++
+			}
+		}
+		return n
+	}
 	// jitterFn spreads refetch times (0..20% of TTL) so accounts don't all
 	// refetch in lockstep. Zeroed in tests for determinism.
 	jitterFn = func() time.Duration { return time.Duration(rand.Int63n(int64(serveTTL / 5))) }
@@ -74,18 +92,20 @@ func Cached(ctx context.Context, a account.Account) (Usage, time.Time, error) {
 	}
 
 	tok, err := tokenFor(a)
-	if err != nil {
-		return Usage{}, time.Time{}, err
-	}
-	u, err := fetch(ctx, tok)
-	if errors.Is(err, ErrUnauthorized) {
-		if tok, err = forceRefresh(a); err != nil {
-			return Usage{}, time.Time{}, err
-		}
+	var u Usage
+	if err == nil {
 		u, err = fetch(ctx, tok)
+		if errors.Is(err, ErrUnauthorized) {
+			if tok, err = forceRefresh(a); err == nil {
+				u, err = fetch(ctx, tok)
+			}
+		}
 	}
 	if err != nil {
 		backoff := 60 * time.Second
+		if errors.Is(err, ErrLoginInUse) {
+			backoff = 5 * time.Minute // waits for a chat on the account to refresh it
+		}
 		var rl *RateLimitedError
 		if errors.As(err, &rl) {
 			backoff = rl.RetryAfter
@@ -162,6 +182,11 @@ func defaultTokenFor(a account.Account) (string, error) {
 	return refreshToken(a, false)
 }
 
+// ErrLoginInUse: the account's token has expired, but its login belongs to the
+// chats on it (Claude refreshes it the next time one is used), so the usage
+// check doesn't refresh it — that would retire the token every chat holds.
+var ErrLoginInUse = errors.New("usage: login expired; it refreshes when a chat on this account is next used")
+
 // defaultForceRefresh refreshes regardless of expiry (used after a 401).
 func defaultForceRefresh(a account.Account) (string, error) { return refreshToken(a, true) }
 
@@ -176,6 +201,23 @@ func refreshToken(a account.Account, force bool) (string, error) {
 	}
 	var token string
 	err := oauth.WithRefreshLock(dir, func() error {
+		live, ok := profileLogin(a)
+		if ok {
+			// Claude owns this login: use its token if it's still good. Refresh
+			// it only when no chat holds it (nobody to break), and then put the
+			// new login back in the profile, where the next chat reads it.
+			lb, err := credblob.Parse([]byte(live))
+			if err != nil || live == "" {
+				return ErrLoginInUse // unreadable (e.g. keychain locked): hands off
+			}
+			if !force && !lb.IsExpired(time.Now()) {
+				token = lb.AccessToken()
+				return nil
+			}
+			if chatsOnSlot(a.Slot) > 0 {
+				return ErrLoginInUse
+			}
+		}
 		cred, err := credsync.Current(a) // freshest: Claude's profile keychain, else backup
 		if err != nil {
 			return err
@@ -208,7 +250,13 @@ func refreshToken(a account.Account, force bool) (string, error) {
 			return err
 		}
 		token = tr.AccessToken
-		return credfile.Write(a.Slot, string(nb))
+		if err := credfile.Write(a.Slot, string(nb)); err != nil {
+			return err
+		}
+		if ok { // the profile had a login: replace it with the new one (under the lock)
+			return seedProfile(a, string(nb))
+		}
+		return nil
 	})
 	return token, err
 }

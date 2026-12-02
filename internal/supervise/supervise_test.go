@@ -929,14 +929,16 @@ func TestEarliestReset(t *testing.T) {
 
 func TestWaitForResetIgnoresPastReset(t *testing.T) {
 	// Stale usage says work reset a minute ago, yet the server still refuses:
-	// switcch must not restart the chat in a loop.
+	// switcch must not restart the chat in a loop. (Pinned: with another account
+	// whose full window has also reset, moving there is right — see
+	// TestNextIgnoresAWindowThatHasReset.)
 	scriptedUsage = func(a account.Account) (usage.Usage, error) {
 		return usage.Usage{FiveHour: usage.Window{Utilization: 100, HasReset: true, ResetsAt: scriptStart.Add(-time.Minute)}}, nil
 	}
 	t.Cleanup(func() { scriptedUsage = nil })
 	c := proactive()
 	c.WaitForReset = true
-	l, _, notes, _ := scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, hardLimit}})
+	l, _, notes, _ := scripted(t, c, []account.Account{work}, nil, []step{{10 * time.Millisecond, hardLimit}})
 	if len(l) != 1 {
 		t.Fatalf("a past reset must not trigger a resume, got %d launches", len(l))
 	}
@@ -1208,4 +1210,16 @@ func waitNotes(notes []string) []string {
 		}
 	}
 	return out
+}
+
+// A full window whose reset has passed (a reading from before the reset, still
+// served while the account's login waits for a chat) doesn't block failover.
+func TestNextIgnoresAWindowThatHasReset(t *testing.T) {
+	past := clock().Add(-time.Minute)
+	full := func(account.Account) (usage.Usage, error) {
+		return usage.Usage{FiveHour: usage.Window{Utilization: 100, HasReset: true, ResetsAt: past}}, nil
+	}
+	if got := next([]account.Account{work, personal}, work, full, 100, func(account.Account) bool { return false }); got == nil || got.Slot != personal.Slot {
+		t.Fatalf("personal's 5-hour window has reset: it has room, got %+v", got)
+	}
 }
