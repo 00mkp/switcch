@@ -157,11 +157,10 @@ func (c *chat) announceReturn(a *away) {
 		return
 	}
 	h := c.home()
-	key := fmt.Sprintf("returned:%d", h.Slot)
-	n := notice.Bump(c.mroot, key, a.resetsAt)
-	text := fmt.Sprintf("%s has usage again — %s moved back to %s.", name(h), chats(n), name(h))
+	// One notification as chats start coming home (the first to move posts it).
+	text := fmt.Sprintf("%s has usage again — its chats are moving back to %s.", name(h), name(h))
 	if a.window != "" {
-		text = fmt.Sprintf("%s's %s limit reset — %s moved back to %s.", name(h), a.window, chats(n), name(h))
+		text = fmt.Sprintf("%s's %s limit reset — its chats are moving back to %s.", name(h), a.window, name(h))
 	}
-	send("switcch", text, key, name(h))
+	notice.Post(c.mroot, notice.Event{Key: fmt.Sprintf("returned:%d", h.Slot), Window: a.resetsAt, Text: text, Thread: name(h)}, send)
 }

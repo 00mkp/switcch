@@ -1153,10 +1153,12 @@ func TestNotifySetting(t *testing.T) {
 	}
 }
 
-func TestMovesCollapse(t *testing.T) {
+// Several chats moving off a full account: one notification, not one banner
+// per chat (macOS shows a new banner for every post, even a replacement).
+func TestMovesNotifyOnce(t *testing.T) {
 	root := t.TempDir()
-	var bodies, ids []string
-	for i := 0; i < 2; i++ {
+	var bodies []string
+	for i := 0; i < 3; i++ {
 		_, out, err := runFakeErr(t, fake{act: "ratelimit", pool: []account.Account{work, personal}, root: root})
 		if err != nil {
 			t.Fatal(err)
@@ -1167,29 +1169,8 @@ func TestMovesCollapse(t *testing.T) {
 			}
 		}
 	}
-	_ = ids
-	if len(bodies) != 2 || bodies[0] != "1 chat moved from work to personal." || bodies[1] != "2 chats moved from work to personal." {
-		t.Fatalf("moves must count up in one notification: %q", bodies)
-	}
-}
-
-func TestMovesCollapseUseOneID(t *testing.T) {
-	scriptedRoot = t.TempDir()
-	scriptedIDs = nil
-	t.Cleanup(func() { scriptedRoot, scriptedIDs = "", nil })
-	c := proactive()
-	c.Trigger = "reactive"
-	for i := 0; i < 2; i++ {
-		scripted(t, c, []account.Account{work, personal}, nil, []step{{10 * time.Millisecond, first(hardLimit)}})
-	}
-	var ids []string
-	for _, id := range scriptedIDs {
-		if strings.HasPrefix(id, "moved:") {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) != 2 || ids[0] != ids[1] {
-		t.Fatalf("both move notices must share one id (replace in place): %q", scriptedIDs)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "work") || !strings.Contains(bodies[0], "continuing on personal") {
+		t.Fatalf("three chats moving: one notification, got %q", bodies)
 	}
 }
 

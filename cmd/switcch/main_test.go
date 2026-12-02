@@ -631,10 +631,11 @@ func TestRunSupervisedExecsOnHandoff(t *testing.T) {
 		gotExe, gotArgv, gotEnv = exe, argv, env
 		return errors.New("exec failed") // → the old binary adopts in-process
 	}
-	if err := runSupervised(supervise.Options{}); err != nil {
+	if err := runSupervised(supervise.Options{Exe: "/bin/switcch"}); err != nil {
 		t.Fatal(err)
 	}
-	if gotExe != "/new/switcch" || gotArgv[0] != "/new/switcch" || !slices.Equal(gotArgv[1:], os.Args[1:]) {
+	// argv[0] is the installed path (what ps shows), not the pinned copy exec'd.
+	if gotExe != "/new/switcch" || gotArgv[0] != "/bin/switcch" || !slices.Equal(gotArgv[1:], os.Args[1:]) {
 		t.Fatalf("exec the new switcch with the same arguments: %q %q", gotExe, gotArgv)
 	}
 	if !slices.Contains(gotEnv, "SWITCCH_ADOPT=/sig/handoff.json") {

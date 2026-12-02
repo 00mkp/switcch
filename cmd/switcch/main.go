@@ -737,7 +737,13 @@ func runSupervised(o supervise.Options) error {
 		// again must not kill the supervisor.
 		signal.Ignore(os.Interrupt, syscall.SIGQUIT)
 		env := append(os.Environ(), "SWITCCH_ADOPT="+h.State)
-		_ = execve(h.Exe, append([]string{h.Exe}, os.Args[1:]...), env)
+		// argv[0] is the installed path (what ps and Activity Monitor show), not
+		// the pinned copy that's exec'd.
+		argv0 := o.Exe
+		if argv0 == "" {
+			argv0 = h.Exe
+		}
+		_ = execve(h.Exe, append([]string{argv0}, os.Args[1:]...), env)
 		signal.Reset(os.Interrupt, syscall.SIGQUIT)
 		// exec failed: adopt in this process (still this version: no "updated").
 		o.Adopt, o.Version = h.State, ""

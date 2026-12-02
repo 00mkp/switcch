@@ -27,8 +27,12 @@ func installed(t *testing.T, schema int) (replace func(string)) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "switcch")
 	_ = os.WriteFile(exe, []byte("v1"), 0o755)
-	o1, o2 := scriptedExe, schemaOf
-	t.Cleanup(func() { scriptedExe, schemaOf = o1, o2; scriptedHandoffs.Store(0) })
+	o1, o2, o3, o4 := scriptedExe, schemaOf, reportSettle, reportEvery
+	t.Cleanup(func() {
+		scriptedExe, schemaOf, reportSettle, reportEvery = o1, o2, o3, o4
+		scriptedHandoffs.Store(0)
+	})
+	reportSettle, reportEvery = 20*time.Millisecond, 0
 	scriptedExe = exe
 	scriptedHandoffs.Store(0)
 	schemaOf = func(string) (int, error) { return schema, nil }
@@ -47,7 +51,7 @@ func TestHotUpgradeKeepsClaudeRunning(t *testing.T) {
 	replace := installed(t, StateSchema)
 	l, _, notes, _ := scripted(t, proactive(), []account.Account{work, personal}, map[int]float64{1: 50},
 		[]step{{10 * time.Millisecond, busy}, {10 * time.Millisecond, stopped}, {0, replace},
-			{0, when(handedOver(1), first(hardLimit))}, {0, when(launched(2), after(50, func(string) {}))}})
+			{0, when(handedOver(1), after(150, first(hardLimit)))}, {0, when(launched(2), after(50, func(string) {}))}})
 	if scriptedHandoffs.Load() != 1 {
 		t.Fatalf("one hot upgrade expected, got %d", scriptedHandoffs.Load())
 	}
@@ -113,7 +117,8 @@ func TestNoHandoffToIncompatibleSwitcch(t *testing.T) {
 // a new field fails here until it's classified (and saved if it must survive).
 func TestHandoffStateCoversChat(t *testing.T) {
 	rebuilt := map[string]bool{"o": true, "sigDir": true, "mroot": true, "claude": true, "spec": true, "specLoaded": true,
-		"lastReload": true, "lastHomeCheck": true, "lastHoldCheck": true, "lastPoll": true, "exeID": true, "lastUpgradeCheck": true, "skipExe": true}
+		"lastReload": true, "lastHomeCheck": true, "lastHoldCheck": true, "lastPoll": true, "exeID": true, "lastUpgradeCheck": true, "skipExe": true,
+		"upgrade": true, "upgradeFails": true, "reports": true, "lastReportCheck": true}
 	ts := time.Unix(1_800_000_000, 0)
 	pool := []account.Account{work, personal}
 	c := &chat{o: Options{Pool: pool, Config: config.Defaults()}, active: personal, sid: "s", pid: 42,
@@ -204,5 +209,30 @@ func TestRestoreClearsArmedTargetThatIsGone(t *testing.T) {
 	}
 	if c.armedTo != nil || exists(filepath.Join(dir, hooks.ArmedFile)) {
 		t.Fatal("an armed target no longer in the pool: disarmed, marker removed")
+	}
+}
+
+// Every chat taking over after an install: ONE notification with the total,
+// once the count has settled — not a banner per chat.
+func TestUpgradeNotifiesOnceWithTheTotal(t *testing.T) {
+	o1, o2 := send, reportSettle
+	t.Cleanup(func() { send, reportSettle = o1, o2 })
+	var notes []string
+	send = func(_, body, _, _ string) { notes = append(notes, body) }
+	reportSettle = 50 * time.Millisecond
+	root := t.TempDir()
+	cs := make([]*chat, 3)
+	for i := range cs {
+		cs[i] = &chat{o: Options{Config: config.Defaults(), Version: "v9"}, mroot: root}
+		cs[i].noteUpgrade()
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		for _, c := range cs {
+			c.lastReportCheck = time.Time{}
+			c.flushReports()
+		}
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "3 chats updated in place") {
+		t.Fatalf("one notification with the total: %q", notes)
 	}
 }

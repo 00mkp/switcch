@@ -86,13 +86,57 @@ func (c *chat) announce(kind string, a account.Account, window time.Time, text s
 	}, send)
 }
 
-// announceMove updates the one "N chats moved from A to B" notification for
-// this window (same id, so the banner is replaced rather than stacked).
+// announceMove: one notification when chats start moving off a full account
+// (the first chat to move posts it; the rest don't — macOS shows a new banner
+// for every post, even one that replaces the last).
 func (c *chat) announceMove(from, to account.Account, window time.Time) {
 	if c.o.Config.Notify == "off" {
 		return
 	}
-	key := fmt.Sprintf("moved:%d:%d", from.Slot, to.Slot)
-	n := notice.Bump(c.mroot, key, window)
-	send("switcch", fmt.Sprintf("%s moved from %s to %s.", chats(n), name(from), name(to)), key, name(from))
+	notice.Post(c.mroot, notice.Event{
+		Key:    fmt.Sprintf("moved:%d:%d", from.Slot, to.Slot),
+		Window: window,
+		Text:   fmt.Sprintf("%s is full — its chats are continuing on %s (same conversations).", name(from), name(to)),
+		Thread: name(from),
+	}, send)
+}
+
+// reportSettle: how long a count (chats updated by an install) must stay the
+// same before its one notification goes out.
+var (
+	reportSettle = 90 * time.Second
+	reportEvery  = 5 * time.Second // how often pending counts are checked
+)
+
+// pendingReport is a count this chat contributed to, waiting to be reported
+// once — by whichever chat sees it settle first.
+type pendingReport struct {
+	key    string
+	window time.Time
+	last   int
+	since  time.Time
+	text   func(n int) string
+	thread string
+}
+
+// flushReports (every few seconds) posts each settled count once.
+func (c *chat) flushReports() {
+	if len(c.reports) == 0 || time.Since(c.lastReportCheck) < reportEvery {
+		return
+	}
+	c.lastReportCheck = time.Now()
+	keep := c.reports[:0]
+	for _, r := range c.reports {
+		n := notice.Count(c.mroot, r.key, r.window)
+		switch {
+		case n != r.last:
+			r.last, r.since = n, time.Now()
+			keep = append(keep, r)
+		case time.Since(r.since) >= reportSettle:
+			notice.Post(c.mroot, notice.Event{Key: "report:" + r.key, Window: r.window, Text: r.text(n), Thread: r.thread}, send)
+		default:
+			keep = append(keep, r)
+		}
+	}
+	c.reports = keep
 }

@@ -317,8 +317,9 @@ func (c *chat) handoff(exe string) (*Handoff, error) {
 	return &Handoff{Exe: exe, State: p}, nil
 }
 
-// announceUpgrade: one notification per new version, counting the chats.
-func (c *chat) announceUpgrade() {
+// noteUpgrade counts this chat as updated by the new install; one
+// notification with the total goes out once the count settles.
+func (c *chat) noteUpgrade() {
 	if c.o.Config.Notify == "off" || c.o.Config.Notify == "limits" || c.o.Version == "" {
 		return
 	}
@@ -328,6 +329,10 @@ func (c *chat) announceUpgrade() {
 			key += ":" + strconv.FormatUint(s.Ino, 10) // this install, not every build of the version
 		}
 	}
-	n := notice.Bump(c.mroot, key, time.Time{})
-	send("switcch", fmt.Sprintf("switcch %s — %s updated in place, no restart needed.", c.o.Version, chats(n)), key, "switcch")
+	notice.Bump(c.mroot, key, time.Time{})
+	v := c.o.Version
+	c.reports = append(c.reports, pendingReport{key: key, last: -1, since: time.Now(), thread: "switcch",
+		text: func(n int) string {
+			return fmt.Sprintf("switcch %s — %s updated in place, no restart needed.", v, chats(n))
+		}})
 }

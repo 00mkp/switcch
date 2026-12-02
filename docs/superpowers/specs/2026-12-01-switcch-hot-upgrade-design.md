@@ -10,7 +10,7 @@
 - **Safe point only:** no turn running (no busy marker), no move in progress (between polls, `tick` returned nothing).
 - **Handoff:** the supervisor writes its state (`handoff.json` in its signal dir: account, session, away/return, armed target, hold + reserve, wait-for-reset, model state, registry bookkeeping, carried message) and `exec`s the new binary with the same argv + `SWITCCH_ADOPT=<state>`. exec keeps the PID, so Claude stays its child and is never touched; the signal dir and its markers (armed/hold/label/held) carry over.
 - **Adopt:** the new binary resolves the launch exactly as at launch (fresh config/registry), skips starting Claude, restores the state, and waits on the running Claude's pid. If exec fails, the old binary adopts in-process (nothing lost).
-- One notification per new version: "switcch vX — N chats updated in place."
+- One notification per new install: "switcch vX — N chats updated in place." (v0.1.9: sent once, when the count has stopped changing for 90 s, by whichever chat sees that first — v0.1.7/0.1.8 re-posted it per chat, one banner each.)
 - Interrupt keys during the exec window: Ctrl-C stays caught until the exec and is ignored across it; the new process catches Ctrl-C/Ctrl-\\ as it initialises (Go doesn't keep an inherited ignore for SIGQUIT).
 - `SWITCCH_ADOPT` is never passed on to Claude.
 

@@ -2,6 +2,10 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.9 — one notification, not one per chat
+- **One banner per event.** When chats move off a full account, come back after its reset, or switch to a new install, you get a single notification. Before, each chat re-posted a running count ("1 chat…", "2 chats…"), and macOS shows a fresh banner for every post. The upgrade notice now waits until the chats have switched and reports the total once.
+- After a hot upgrade, switcch shows its usual path in `ps` and Activity Monitor (not a temporary copy).
+
 ## v0.1.8 — no more surprise `/login`s
 - **switcch no longer logs your chats out.** Each account's login is shared by its chats and every token refresh retires the previous one. switcch's usage check used to refresh an expired login (chats idle overnight) and keep the new one to itself, and launching or moving a chat replaced the account's login under the others — either left every chat on the account asking for `/login`. Now the login belongs to the chats: switcch never refreshes or replaces a login a running chat holds (while they sit idle, usage keeps showing the last reading until a chat is used), refreshes the login of an account with no chat on it only under Claude's own refresh lock (writing the new one back where the next chat finds it), and never overwrites a login it can't read.
 

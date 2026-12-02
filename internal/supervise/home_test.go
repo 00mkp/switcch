@@ -146,7 +146,7 @@ func TestReturnHomeAfterReset(t *testing.T) {
 	var back, movedToWork, headsUp int
 	for _, n := range notes {
 		switch {
-		case n == "work's 5-hour limit reset — 1 chat moved back to work.":
+		case n == "work's 5-hour limit reset — its chats are moving back to work.":
 			back++
 		case strings.Contains(n, "moved from personal to work"):
 			movedToWork++

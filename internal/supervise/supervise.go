@@ -391,6 +391,9 @@ type chat struct {
 	lastUpgradeCheck time.Time
 	upgrade          chan upgradeCheck // a compatibility check in flight
 	upgradeFails     int               // checks of the current candidate that errored
+
+	reports         []pendingReport // counts to report once they settle (announce.go)
+	lastReportCheck time.Time
 }
 
 // move is a decided switch; to is provisional until commit prepares it.
@@ -574,6 +577,7 @@ func (c *chat) backgroundWork() bool {
 // tick processes pending hook signals and timers; non-nil = move the chat.
 func (c *chat) tick() *move {
 	c.reload() // settings or fallback lists changed while running
+	c.flushReports()
 	cfg := c.o.Config
 	auto := cfg.Mode != "advisory"
 	now := clock()
@@ -904,7 +908,7 @@ func Run(ctx context.Context, o Options) error {
 			_ = os.WriteFile(filepath.Join(sigDir, hooks.CapsFile), []byte(hooks.CapIntercepts+"\n"), 0o600)
 			c.writeLabel()
 			c.record()
-			c.announceUpgrade()
+			c.noteUpgrade()
 		} else {
 			clearMarkers(sigDir)
 			c.armedTo, c.armedLim, c.lastPoll, c.idle, c.baseline = nil, 0, time.Time{}, clock(), nil
