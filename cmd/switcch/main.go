@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,6 +51,8 @@ func statusJSON(accts []account.Account, sessions []session.Session, usageOf fun
 		Cwd       string    `json:"cwd"`
 		Started   time.Time `json:"started"`
 		SessionID string    `json:"sessionId,omitempty"`
+		Name      string    `json:"name,omitempty"`     // as Claude records it
+		NameAuto  bool      `json:"nameAuto,omitempty"` // Claude made the name up
 		Pool      []int     `json:"pool"`
 	}
 	type jAccount struct {
@@ -92,7 +95,8 @@ func statusJSON(accts []account.Account, sessions []session.Session, usageOf fun
 				if pool == nil {
 					pool = []int{s.Slot}
 				}
-				ja.Sessions = append(ja.Sessions, jSession{PID: s.PID, Cwd: s.Cwd, Started: s.Started, SessionID: s.SessionID, Pool: pool})
+				name, auto := chatNameOf(a, s.PID)
+				ja.Sessions = append(ja.Sessions, jSession{PID: s.PID, Cwd: s.Cwd, Started: s.Started, SessionID: s.SessionID, Name: name, NameAuto: auto, Pool: pool})
 			}
 		}
 		out.Accounts = append(out.Accounts, ja)
@@ -102,6 +106,24 @@ func statusJSON(accts []account.Account, sessions []session.Session, usageOf fun
 
 // renderList builds the `cswap list`-style tree: each account with its usage and
 // its live sessions nested beneath. Pure, so it is testable without the network.
+// chatNameOf is a running chat's name as Claude records it (test seam).
+var chatNameOf = supervise.ChatName
+
+// chatLabel names a chat in switcch list: the name you set, one Claude made
+// up (marked "(auto)"), or "chat" + the start of its conversation id.
+func chatLabel(a account.Account, s session.Session) string {
+	if n, auto := chatNameOf(a, s.PID); n != "" {
+		if auto {
+			return n + " (auto)"
+		}
+		return n
+	}
+	if len(s.SessionID) >= 8 {
+		return "chat " + s.SessionID[:8]
+	}
+	return "chat (starting)"
+}
+
 // listNow is the clock switcch list reads reset times against (test seam).
 var listNow = time.Now
 
@@ -163,10 +185,22 @@ func renderList(accts []account.Account, sessions []session.Session, usageOf fun
 				fmt.Fprintf(&b, "   usage unavailable (%s) — try `switcch add` to re-register\n", shortErr(err))
 			}
 		}
+		type row struct {
+			label string
+			s     session.Session
+		}
+		var rows []row
+		width := 0
 		for _, s := range sessions {
 			if s.Slot == a.Slot {
-				fmt.Fprintf(&b, "   ● session pid %d  %s\n", s.PID, s.Cwd)
+				r := row{chatLabel(a, s), s}
+				rows = append(rows, r)
+				width = max(width, len([]rune(r.label)))
 			}
+		}
+		slices.SortFunc(rows, func(x, y row) int { return strings.Compare(strings.ToLower(x.label), strings.ToLower(y.label)) })
+		for _, r := range rows {
+			fmt.Fprintf(&b, "   ● %s%s  pid %-6d %s\n", r.label, strings.Repeat(" ", width-len([]rune(r.label))), r.s.PID, r.s.Cwd)
 		}
 	}
 	return b.String()
@@ -378,7 +412,7 @@ Usage:
                               (by alias, email, or slot number); extra args pass to claude
   switcch add [--alias NAME]  register the currently logged-in account
   switcch accounts            list registered accounts
-  switcch list                accounts with usage, when it resets, and live chats
+  switcch list                accounts with usage, when it resets, and live chats by name
   switcch status --json       machine-readable status
   switcch remove <account>    forget an account (deletes its stored credential)
   switcch limit <account> [<1-100>] [--prepare <points>] [--overrun <points>|off] | --clear

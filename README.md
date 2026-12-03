@@ -60,7 +60,7 @@ Start chats:
 switcch work                  # a chat on work; moves to personal if work runs out
 switcch personal              # a chat on personal; pinned, never moves
 switcch work -- --resume      # pick an existing chat (from any account) and continue it on work
-switcch list                  # every account's usage and when it resets, with its live chats underneath
+switcch list                  # every account's usage and when it resets, with its live chats (by name) underneath
 ```
 
 Anything after `--` goes to `claude` unchanged.

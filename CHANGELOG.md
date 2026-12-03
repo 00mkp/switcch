@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.11 — chats by name
+- `switcch list` names each chat — the name you gave it, one Claude made up (marked `(auto)`), or `chat` + the start of its conversation id — sorted, with its switcch pid and folder. `switcch status --json` adds `name` and `nameAuto` to each session (schema 1, additive).
+
 ## v0.1.10 — language servers don't block moves
 - A chat whose Claude had started a language server (`gopls`, `pyright`, …) or another long-lived helper was treated as having background work forever, so it never moved automatically — at a turn end or idle — only with your next message. Only background commands (which Claude runs in a shell) now keep a chat from moving; helpers are restarted by Claude after a move.
 

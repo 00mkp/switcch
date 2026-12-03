@@ -133,6 +133,34 @@ func TestRenderListResetsAndNoFiveHour(t *testing.T) {
 	}
 }
 
+// switcch list names each chat: the name you set, one Claude made up (marked
+// "(auto)"), or "chat" + the start of its conversation id.
+func TestRenderListNamesChats(t *testing.T) {
+	o := chatNameOf
+	t.Cleanup(func() { chatNameOf = o })
+	chatNameOf = func(_ account.Account, pid int) (string, bool) {
+		switch pid {
+		case 1:
+			return "[LS] ORCHESTRATOR", false
+		case 2:
+			return "downloads-c2", true
+		}
+		return "", false
+	}
+	accts := []account.Account{{Slot: 2, Email: "b@y.com", Alias: "work"}}
+	sessions := []session.Session{{Slot: 2, PID: 1, Cwd: "/w"}, {Slot: 2, PID: 2, Cwd: "/d"}, {Slot: 2, PID: 3, Cwd: "/w", SessionID: "a3be1e60-9185-4b23"}, {Slot: 2, PID: 4, Cwd: "/w"}}
+	out := renderList(accts, sessions, func(account.Account) (usage.Usage, error) { return usage.Usage{}, nil })
+	for _, want := range []string{"[LS] ORCHESTRATOR", "downloads-c2 (auto)", "chat a3be1e60", "chat (starting)", "pid 1 ", "/d"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("list is missing %q:\n%s", want, out)
+		}
+	}
+	b, _ := statusJSON(accts, sessions, func(account.Account) (usage.Usage, error) { return usage.Usage{}, nil }, func(account.Account) bool { return false })
+	if !strings.Contains(string(b), `"name": "[LS] ORCHESTRATOR"`) || !strings.Contains(string(b), `"nameAuto": true`) {
+		t.Fatalf("status --json carries the names:\n%s", b)
+	}
+}
+
 func TestFriendlyLaunchErrorInvalidGrant(t *testing.T) {
 	wrapped := fmt.Errorf("launch: refresh slot 2: %w", oauth.ErrInvalidGrant)
 	msg := friendlyLaunchError("work", wrapped).Error()
