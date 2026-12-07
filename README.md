@@ -130,6 +130,7 @@ If you have a Claude Code status line, `switcch setup` wraps it so switcch chats
 | `mode` | `auto` | `auto` moves chats; `advisory` only shows a macOS notification. |
 | `prepare` | `5` | Points before an account's line where its chats start moving (and it stops taking in others). `0`: none. |
 | `turnOverrun` | `0` | Points past its line a running turn may take an account before it's stopped and continued elsewhere (or held); `off`: turns always finish. |
+| `stampOwner` | `true` | When a chat moves, record the account it moves to as its conversation's owner, so Claude Code 2.1.339+ doesn't stop it at "This session belongs to another account" — a safety net alongside the setting switcch turns that screen off with. `false`: leave transcripts alone. |
 | `idleMove` | `2` | Minutes a chat marked to move may sit idle before it reopens on its new account quietly (no message, no turn). `0`: only with the next message. |
 | `modelFallback` | `sonnet` | Models to try on the same account when one model is capped. `""` turns it off. |
 | `waitForReset` | `false` | When every account is out, wait for the first reset and continue the chat. |

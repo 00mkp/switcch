@@ -35,6 +35,11 @@ type Config struct {
 	// reopens on its target quietly (no message, no turn); 0 = only with the
 	// next message.
 	IdleMove int `json:"idleMove"`
+	// StampOwner: when switcch starts a conversation on an account, it records
+	// that account as the conversation's owner (Claude Code 2.1.339+ otherwise
+	// stops a conversation reopened under another account). A safety net next
+	// to CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG. Default true.
+	StampOwner bool `json:"stampOwner"`
 	// EventCommand is run (sh -c, JSON event on stdin) when a limit is hit or a
 	// chat's pool is exhausted; "" = off. The router seam (spec §5.9).
 	EventCommand string `json:"eventCommand"`
@@ -75,6 +80,7 @@ func Defaults() Config {
 		Prepare:       5,
 		TurnOverrun:   "0",
 		IdleMove:      2,
+		StampOwner:    true,
 	}
 }
 
@@ -221,6 +227,12 @@ func Validate(c *Config, key, value string) error {
 			return fmt.Errorf("idleMove must be a number of minutes, 0 or more, got %q", value)
 		}
 		c.IdleMove = n
+	case "stampOwner":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("stampOwner must be true or false, got %q", value)
+		}
+		c.StampOwner = b
 	case "prepare":
 		n, err := strconv.ParseFloat(value, 64)
 		if err != nil || n < 0 || n > 50 {
@@ -233,7 +245,7 @@ func Validate(c *Config, key, value string) error {
 		}
 		c.TurnOverrun = value
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, stampOwner, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
 	}
 	return nil
 }

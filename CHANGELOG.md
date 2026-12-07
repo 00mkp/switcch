@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.13 — a second guard against the account screen
+- **Moves keep working even if Claude Code drops the setting v0.1.12 relies on.** When switcch starts a conversation on an account, it now also records that account as the conversation's owner in the transcript — what Claude's own "Copy" writes, minus the branch — so Claude's account check has nothing to object to. Verified with the setting off: a conversation owned by one account stopped at the screen; stamped to the account opening it, it simply continued. Only the owner records change; every other byte of the transcript stays as it was. `switcch config set stampOwner false` turns it off.
+
 ## v0.1.12 — works with Claude Code 2.1.339+
 - **Moves work again with Claude Code 2.1.339 and later.** That version stops a conversation reopened under another account at "This session belongs to another account" — which is every switcch move — and its "Copy" choice branches the conversation. switcch now starts Claude with that check off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`), so a moved chat carries on as the same conversation, id and history intact.
 - A chat whose Claude is waiting on a dialog (a permission prompt, that screen) can now switch to a newly installed switcch; before, it waited until the dialog was answered.

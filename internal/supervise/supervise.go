@@ -1057,6 +1057,11 @@ func Run(ctx context.Context, o Options) error {
 			c.armedAt, c.lastCutCheck = time.Time{}, time.Time{}
 			c.returning, c.announcedOver = false, false
 			c.waitUntil = time.Time{}
+			if c.o.Config.StampOwner {
+				// The conversation Claude is about to reopen belongs to the account
+				// it runs on (safety net for Claude's account check; see owner.go).
+				_ = stampOwner(resumeID(args), c.active)
+			}
 			cmd := command(claude, args...)
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 			cmd.Env = childEnv(env, sigDir)

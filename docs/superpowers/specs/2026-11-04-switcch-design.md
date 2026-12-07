@@ -1,6 +1,6 @@
 # Design — `switcch`: a per-session Claude account pooler
 
-**Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.12. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
+**Status:** Approved 2026-11-04 and built: released as v0.1.0–v0.1.13. Decisions that later changed are listed in §10; see `CHANGELOG.md` for what each release added.
 **Author:** Claude, with the project's author
 **Date:** 2026-11-04
 **Name:** `switcch` — "switch" with Claude Code's `cc` inside.
@@ -146,7 +146,7 @@ No library, no provider knowledge, no router logic inside switcch. The counterpa
 - Test strategy (incl. a "remember a number, hit the limit, confirm context survives the switch" end-to-end check).
 - Packaging/release in the user's house style (README voice, LICENSE, PR flow, spec committed first).
 
-## 10. What changed since this design (as shipped, through v0.1.12)
+## 10. What changed since this design (as shipped, through v0.1.13)
 
 - **§5.3 notices:** a one-line note in the conversation itself (`[switcch] …`) plus macOS notifications from a small "switcch" notifier app — one per account and event, not per chat (`notify all|limits|off`).
 - **§5.3 model-cap fallback:** shipped, default `sonnet`; `modelFallback ""` turns it off.
@@ -157,5 +157,5 @@ No library, no provider knowledge, no router logic inside switcch. The counterpa
 - **§5.2 folder rules:** not built (post-v1, as planned).
 - **§7 credential refresh:** "failover rewrites the session's profile credential" is gone. Chats on an account share its profile and Claude owns that login; switcch never refreshes or replaces a login a chat can be using (v0.1.8; see `2026-12-02-switcch-login-ownership-design.md`).
 - **§5.3 triggers:** a threshold became a held line (v0.1.9): chats start moving a `prepare` margin before an account's limit, a running turn is stopped at the limit (`turnOverrun`), and idle chats move on their own (`idleMove`).
-- **§4a cross-account resume:** Claude Code 2.1.339 started enforcing a per-conversation owner (a `session-owner` record in the transcript): reopening under another account stops at an account screen, and its "Copy" choice branches the conversation. switcch starts Claude with `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (v0.1.12); verified on a throwaway conversation that the same conversation then continues on the other account, owner record untouched.
+- **§4a cross-account resume:** Claude Code 2.1.339 started enforcing a per-conversation owner (a `session-owner` record in the transcript): reopening under another account stops at an account screen, and its "Copy" choice branches the conversation. switcch starts Claude with `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (v0.1.12); verified on a throwaway conversation that the same conversation then continues on the other account, owner record untouched. v0.1.13 adds a second guard in case that setting goes away: before starting a conversation on an account, switcch rewrites its `session-owner` records to that account (`stampOwner`, default on) — verified that, with the setting off, a stamped conversation reopens without the screen.
 - **Not in this design, added later:** chats return to their home account after its reset (v0.1.3); `switcch move` typed in a chat (v0.1.3); MCP servers, folder trust and preferences carried into every account (v0.1.1–v0.1.2); settings picked up by running chats (v0.1.5); hot upgrade — running chats switch to a newly installed switcch without restarting Claude (v0.1.7).

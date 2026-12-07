@@ -269,6 +269,15 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 		recordSession, chatsOn, share = o10, o11, o13
 	})
 	share = func(account.Account) error { return nil }
+	o16 := claudeProjects
+	t.Cleanup(func() { claudeProjects = o16 })
+	noProjects := t.TempDir()
+	claudeProjects = func() string { // never the real transcripts
+		if scriptedProjects != "" {
+			return scriptedProjects
+		}
+		return noProjects
+	}
 	o15 := procComm
 	t.Cleanup(func() { procComm = o15 })
 	procComm = func(pid int) string {
@@ -612,6 +621,7 @@ var (
 	scriptedExe      string                                            // the "installed switcch" (hot upgrade); "" = off
 	scriptedState    func(account.Account, int) (string, string, bool) // Claude's own state for the chat
 	scriptedComm     func(int) string                                  // a child process's executable
+	scriptedProjects string                                            // Claude's transcripts folder for the run
 	scriptedHandoffs atomic.Int32                                      // hot upgrades in the current scripted run
 )
 
