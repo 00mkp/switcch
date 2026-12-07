@@ -209,3 +209,35 @@ func TestManualMoveIntoPrepareZoneStays(t *testing.T) {
 		t.Fatalf("moved by hand to work (91%%, inside its prepare zone): it stays, got %s", accounts(l))
 	}
 }
+
+// Claude Code 2.1.339 stops a conversation reopened under another account at
+// "This session belongs to another account" — every switcch move. Claude is
+// always started with that screen off; the conversation (and its id) carry on.
+func TestClaudeStartsWithTheAccountScreenOff(t *testing.T) {
+	env := childEnv([]string{"PATH=/bin", "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=0"}, "/sig")
+	n := 0
+	for _, e := range env {
+		if strings.HasPrefix(e, "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=") {
+			n++
+			if e != "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1" {
+				t.Fatalf("the account screen must be off: %q", e)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("exactly one setting, got %d: %q", n, env)
+	}
+}
+
+// A Claude waiting on a dialog (a permission prompt, the account screen) can
+// still be handed to a new switcch: handing over never touches Claude.
+func TestHandoffWhileClaudeWaitsOnADialog(t *testing.T) {
+	replace := installed(t, StateSchema)
+	t.Cleanup(func() { scriptedState = nil })
+	scriptedState = func(account.Account, int) (string, string, bool) { return "waiting", "sid-1", true }
+	scripted(t, withRules(), []account.Account{work, personal}, map[int]float64{1: 10},
+		[]step{{10 * time.Millisecond, busySid}, {0, replace}, {0, when(handedOver(1), func(string) {})}})
+	if scriptedHandoffs.Load() != 1 {
+		t.Fatal("a chat waiting on a dialog must still be able to upgrade")
+	}
+}

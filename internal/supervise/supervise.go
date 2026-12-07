@@ -253,15 +253,22 @@ func noticeText(tmpl string, from, to account.Account) string {
 }
 
 func childEnv(env []string, sigDir string) []string {
-	out := make([]string, 0, len(env)+1)
+	out := make([]string, 0, len(env)+2)
 	for _, e := range env {
-		if strings.HasPrefix(e, "CLAUDE_CODE_RETRY_WATCHDOG=") || strings.HasPrefix(e, "SWITCCH_SIGNAL_DIR=") {
+		if strings.HasPrefix(e, "CLAUDE_CODE_RETRY_WATCHDOG=") || strings.HasPrefix(e, "SWITCCH_SIGNAL_DIR=") ||
+			strings.HasPrefix(e, accountScreenOff+"=") {
 			continue
 		}
 		out = append(out, e)
 	}
-	return append(out, "SWITCCH_SIGNAL_DIR="+sigDir)
+	return append(out, "SWITCCH_SIGNAL_DIR="+sigDir, accountScreenOff+"=1")
 }
+
+// accountScreenOff: since Claude Code 2.1.339 a conversation reopened under
+// another account stops at "This session belongs to another account" (its
+// "Copy" choice branches the conversation) — which is every switcch move.
+// With this set, the same conversation carries on, id and history intact.
+const accountScreenOff = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
 
 // take reads and consumes one signal file.
 func take(dir string, k hooks.Kind) (hooks.Signal, bool) {
@@ -564,6 +571,16 @@ var claudeState = func(a account.Account, pid int) (status, sid string, ok bool)
 		return "", "", false
 	}
 	return s.Status, s.SessionID, true
+}
+
+// quietForHandoff: no turn is running — or Claude is just waiting on a dialog
+// (a permission prompt, the account screen). Handing over never touches
+// Claude, so a waiting chat can upgrade too (and isn't stuck on old code).
+func (c *chat) quietForHandoff(busy bool) bool {
+	if st, _, ok := claudeState(c.active, c.pid); ok {
+		return st == "idle" || st == "waiting"
+	}
+	return !busy
 }
 
 // running: a turn is in progress — by Claude's own account when known, else
@@ -1086,7 +1103,7 @@ func Run(ctx context.Context, o Options) error {
 				if mv == nil {
 					// A new switcch is installed: hand this chat over at a quiet
 					// moment (no turn running). Claude keeps running.
-					if !c.running(exists(filepath.Join(sigDir, hooks.BusyFile))) {
+					if c.quietForHandoff(exists(filepath.Join(sigDir, hooks.BusyFile))) {
 						if exe, ok := c.upgradeReady(); ok && len(exited) == 0 { // Claude still running
 							if h, err := c.handoff(exe); err == nil {
 								handedOver = true

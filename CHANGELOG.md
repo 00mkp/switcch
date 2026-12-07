@@ -2,6 +2,10 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.12 — works with Claude Code 2.1.339+
+- **Moves work again with Claude Code 2.1.339 and later.** That version stops a conversation reopened under another account at "This session belongs to another account" — which is every switcch move — and its "Copy" choice branches the conversation. switcch now starts Claude with that check off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`), so a moved chat carries on as the same conversation, id and history intact.
+- A chat whose Claude is waiting on a dialog (a permission prompt, that screen) can now switch to a newly installed switcch; before, it waited until the dialog was answered.
+
 ## v0.1.11 — chats by name
 - `switcch list` names each chat — the name you gave it, one Claude made up (marked `(auto)`), or `chat` + the start of its conversation id — sorted, with its switcch pid and folder. `switcch status --json` adds `name` and `nameAuto` to each session (schema 1, additive).
 
