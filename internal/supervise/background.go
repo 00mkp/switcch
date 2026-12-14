@@ -51,7 +51,8 @@ var (
 )
 
 var (
-	bgStarted = regexp.MustCompile(`Command running in background with ID: (\S+?)\. Output is being written to: (\S+)`)
+	// Claude's own result for a background Bash call, from its start.
+	bgStarted = regexp.MustCompile(`\ACommand running in background with ID: ([A-Za-z0-9_-]+)\. Output is being written to: (\S+)`)
 	bgEnded   = regexp.MustCompile(`<task-id>([^<]+)</task-id>[\s\S]*?<status>(completed|failed|killed)</status>`)
 )
 
@@ -146,8 +147,14 @@ func scanBgLine(line []byte, cmds map[string]string, tasks *[]bgTask, ended map[
 				cmds[b.ID] = in.Command
 			}
 		case "tool_result":
+			// Only the result of a background Bash call switcch saw start: text
+			// elsewhere (a fetched page, a file) imitating that line is ignored.
+			cmd, isBg := cmds[b.ToolUseID]
+			if !isBg {
+				continue
+			}
 			if m := bgStarted.FindStringSubmatch(text(b.Content)); m != nil {
-				*tasks = append(*tasks, bgTask{ID: m[1], Output: m[2], Command: cmds[b.ToolUseID]})
+				*tasks = append(*tasks, bgTask{ID: m[1], Output: m[2], Command: cmd})
 			}
 		case "text":
 			for _, m := range bgEnded.FindAllStringSubmatch(b.Text, -1) {
@@ -186,16 +193,7 @@ func (c *chat) collectBackground() []bgTask {
 				break
 			}
 		}
-		if t.ID == "" { // no match by command: pair with an unmatched task, in order
-			for i, k := range tasks {
-				if !used[i] {
-					t, used[i] = k, true
-					t.PID = p
-					break
-				}
-			}
-		}
-		out = append(out, t)
+		out = append(out, t) // unmatched: followed by pid only (no output file)
 	}
 	return out
 }
@@ -278,9 +276,41 @@ func (c *chat) checkBackground(turn bool) *move {
 	return &move{to: c.active, limit: 100, prompt: strings.TrimSpace(b.String()), hasPrompt: true}
 }
 
-// fileTail is the last n lines of a file (at most ~4 KB of it).
+// claudeTasksRoot is Claude's temp folder for this user, where background
+// task output files live (…/claude-<uid>/<project>/<session>/tasks/<id>.output).
+var claudeTasksRoot = func() string {
+	base := "/tmp"
+	if d := os.Getenv("CLAUDE_CODE_TMPDIR"); d != "" {
+		base = d
+	}
+	return filepath.Join(base, fmt.Sprintf("claude-%d", os.Getuid()))
+}
+
+// taskOutputPath: p is a background task output file in Claude's own temp
+// folder (checked after resolving links) — the only files switcch reads.
+func taskOutputPath(p string) (string, bool) {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	root, err := filepath.EvalSymlinks(claudeTasksRoot())
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	if filepath.Base(filepath.Dir(real)) != "tasks" || filepath.Ext(real) != ".output" {
+		return "", false
+	}
+	return real, true
+}
+
+// fileTail is the last n lines of a task output file (at most ~4 KB of it).
 func fileTail(p string, n int) string {
-	if p == "" {
+	p, ok := taskOutputPath(p)
+	if !ok {
 		return ""
 	}
 	f, err := os.Open(p)
