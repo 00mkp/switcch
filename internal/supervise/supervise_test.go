@@ -269,6 +269,17 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 		recordSession, chatsOn, share = o10, o11, o13
 	})
 	share = func(account.Account) error { return nil }
+	o18 := bgCheckEvery
+	t.Cleanup(func() { bgCheckEvery = o18 })
+	bgCheckEvery = 20 * time.Millisecond
+	o17 := procArgs
+	t.Cleanup(func() { procArgs = o17 })
+	procArgs = func(pid int) string {
+		if scriptedProcArgs != nil {
+			return scriptedProcArgs(pid)
+		}
+		return ""
+	}
 	o16 := claudeProjects
 	t.Cleanup(func() { claudeProjects = o16 })
 	noProjects := t.TempDir()
@@ -627,6 +638,7 @@ var (
 	scriptedState    func(account.Account, int) (string, string, bool) // Claude's own state for the chat
 	scriptedComm     func(int) string                                  // a child process's executable
 	scriptedProjects string                                            // Claude's transcripts folder for the run
+	scriptedProcArgs func(int) string                                  // a child process's command line
 	scriptedHandoffs atomic.Int32                                      // hot upgrades in the current scripted run
 )
 
@@ -642,6 +654,7 @@ func stopped(dir string) {
 func proactive() config.Config {
 	c := config.Defaults()
 	c.Prepare, c.TurnOverrun, c.IdleMove = 0, "off", 0
+	c.KeepBackgroundWork = false
 	return c
 }
 

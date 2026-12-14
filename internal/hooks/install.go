@@ -29,7 +29,7 @@ func defaultLockPath() string {
 }
 
 // Events are the Claude Code hook events switcch listens to.
-var Events = []string{"UserPromptSubmit", "Stop", "StopFailure"}
+var Events = []string{"UserPromptSubmit", "Stop", "StopFailure", "SessionStart"}
 
 // field is one key/value of a JSON object, kept in source order so editing the
 // user's (often git-tracked) settings.json doesn't reshuffle unrelated keys.

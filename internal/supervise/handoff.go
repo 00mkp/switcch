@@ -129,6 +129,8 @@ type state struct {
 	ArmedLim        float64           `json:"armedLim,omitempty"`
 	ArmedAt         time.Time         `json:"armedAt"`
 	ManualStay      bool              `json:"manualStay,omitempty"`
+	BgTasks         []bgTask          `json:"bgTasks,omitempty"`
+	BgDone          []bgTask          `json:"bgDone,omitempty"`
 	Idle            time.Time         `json:"idle"`
 	Baseline        map[int]bool      `json:"baseline,omitempty"`
 	Carried         string            `json:"carried,omitempty"`
@@ -166,7 +168,7 @@ func (c *chat) save() state {
 		Holding: c.holding, ReserveSlot: c.reserveSlot, ReserveUntil: c.reserveUntil,
 		WaitUntil: c.waitUntil, WaitSince: c.waitSince, WaitFor: c.waitFor, HasConversation: c.hasConversation,
 		Started: c.started, Cwd: c.cwd, RecordedSid: c.recordedSid, RecordedFor: c.recordedFor,
-		ArmedLim: c.armedLim, ArmedAt: c.armedAt, ManualStay: c.manualStay, Idle: c.idle, Baseline: c.baseline, Carried: c.carried, MovedAt: c.movedAt}
+		ArmedLim: c.armedLim, ArmedAt: c.armedAt, ManualStay: c.manualStay, BgTasks: c.bgTasks, BgDone: c.bgDone, Idle: c.idle, Baseline: c.baseline, Carried: c.carried, MovedAt: c.movedAt}
 	if c.armedTo != nil {
 		s.ArmedTo = c.armedTo.Slot
 	}
@@ -190,6 +192,7 @@ func (c *chat) restore(s state) error {
 	c.hasConversation, c.started, c.cwd, c.recordedSid, c.recordedFor = s.HasConversation, s.Started, s.Cwd, s.RecordedSid, s.RecordedFor
 	c.armedLim, c.armedAt, c.idle, c.baseline, c.carried, c.movedAt = s.ArmedLim, s.ArmedAt, s.Idle, s.Baseline, s.Carried, s.MovedAt
 	c.manualStay = s.ManualStay
+	c.bgTasks, c.bgDone = s.BgTasks, s.BgDone
 	if !s.Returning && s.ArmedLim > 0 && s.ArmedLim < 100 {
 		c.armedLim = soft // armed by a v0.1.8 or older switcch (threshold line): the new rules
 	}

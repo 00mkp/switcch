@@ -40,6 +40,11 @@ type Config struct {
 	// stops a conversation reopened under another account). A safety net next
 	// to CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG. Default true.
 	StampOwner bool `json:"stampOwner"`
+	// KeepBackgroundWork: a chat with background commands running moves like
+	// any other — the commands keep running across the restart, and switcch
+	// tells the resumed Claude about them and when they finish. false: such a
+	// chat waits (until the work ends or the next message). Default true.
+	KeepBackgroundWork bool `json:"keepBackgroundWork"`
 	// EventCommand is run (sh -c, JSON event on stdin) when a limit is hit or a
 	// chat's pool is exhausted; "" = off. The router seam (spec §5.9).
 	EventCommand string `json:"eventCommand"`
@@ -68,19 +73,20 @@ type Config struct {
 // Defaults (decided with the user 2026-11-17).
 func Defaults() Config {
 	return Config{
-		Trigger:       "proactive",
-		Threshold:     90,
-		Mode:          "auto",
-		Notice:        "[switcch] {from} hit its usage limit — continuing on {to}.",
-		ModelFallback: []string{"sonnet"},
-		ModelNotice:   "[switcch] {account} hit its {from} limit — continuing with {to}.",
-		ResumeMessage: "[switcch] The usage limit has reset — continue where you left off.",
-		Notify:        "all",
-		ReturnHome:    "auto",
-		Prepare:       5,
-		TurnOverrun:   "0",
-		IdleMove:      2,
-		StampOwner:    true,
+		Trigger:            "proactive",
+		Threshold:          90,
+		Mode:               "auto",
+		Notice:             "[switcch] {from} hit its usage limit — continuing on {to}.",
+		ModelFallback:      []string{"sonnet"},
+		ModelNotice:        "[switcch] {account} hit its {from} limit — continuing with {to}.",
+		ResumeMessage:      "[switcch] The usage limit has reset — continue where you left off.",
+		Notify:             "all",
+		ReturnHome:         "auto",
+		Prepare:            5,
+		TurnOverrun:        "0",
+		IdleMove:           2,
+		StampOwner:         true,
+		KeepBackgroundWork: true,
 	}
 }
 
@@ -227,6 +233,12 @@ func Validate(c *Config, key, value string) error {
 			return fmt.Errorf("idleMove must be a number of minutes, 0 or more, got %q", value)
 		}
 		c.IdleMove = n
+	case "keepBackgroundWork":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("keepBackgroundWork must be true or false, got %q", value)
+		}
+		c.KeepBackgroundWork = b
 	case "stampOwner":
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -245,7 +257,7 @@ func Validate(c *Config, key, value string) error {
 		}
 		c.TurnOverrun = value
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, stampOwner, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, stampOwner, keepBackgroundWork, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
 	}
 	return nil
 }

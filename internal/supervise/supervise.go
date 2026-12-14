@@ -420,7 +420,12 @@ type chat struct {
 	lastCutCheck     time.Time         // turnOverrun: last check of a running turn
 	hot              bool              // the active account is near its line (faster checks)
 	manualStay       bool              // moved here by hand: no early (prepare-zone) move
-	upgradeFails     int               // checks of the current candidate that errored
+
+	// Background commands followed across restarts (background.go).
+	bgTasks      []bgTask
+	bgDone       []bgTask // finished, not yet told to the chat
+	lastBgCheck  time.Time
+	upgradeFails int // checks of the current candidate that errored
 
 	reports         []pendingReport // counts to report once they settle (announce.go)
 	lastReportCheck time.Time
@@ -660,7 +665,7 @@ func (c *chat) retarget() *account.Account {
 // when its first turn started (a background Bash task or subagent), which a
 // restart would kill.
 func (c *chat) backgroundWork() bool {
-	if c.baseline == nil {
+	if c.baseline == nil || c.o.Config.KeepBackgroundWork { // kept across the move instead
 		return false
 	}
 	for _, p := range childrenOf(c.pid) {
@@ -872,6 +877,11 @@ func (c *chat) tick() *move {
 	if m := c.checkCut(now, turn); m != nil {
 		return m
 	}
+	// Background commands that kept running across a restart: tell the chat
+	// when they finish.
+	if m := c.checkBackground(turn); m != nil {
+		return m
+	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
 	if !c.waitUntil.IsZero() {
 		if fi, err := os.Stat(filepath.Join(c.sigDir, hooks.BusyFile)); err == nil && fi.ModTime().After(c.waitSince) {
@@ -1066,6 +1076,7 @@ func Run(ctx context.Context, o Options) error {
 			c.armedAt, c.lastCutCheck = time.Time{}, time.Time{}
 			c.returning, c.announcedOver = false, false
 			c.waitUntil = time.Time{}
+			c.writeBgNote() // the next Claude hears about background work still running
 			if c.o.Config.StampOwner {
 				// The conversation Claude is about to reopen belongs to the account
 				// it runs on (safety net for Claude's account check; see owner.go).
@@ -1179,6 +1190,9 @@ func Run(ctx context.Context, o Options) error {
 			}
 			win, _ := c.bindingWindow(c.active, wl)
 			c.announceMove(c.active, m.to, win, m.limit < 0 && !m.cut)
+		}
+		if c.o.Config.KeepBackgroundWork {
+			c.trackBackground() // before Claude stops: what's running in the background
 		}
 		stopChild(proc, exited)
 		if m.holdNote != "" {

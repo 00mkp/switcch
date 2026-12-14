@@ -439,6 +439,7 @@ In a chat, as your message (not with !):
                               trigger (proactive|reactive), threshold (1-100),
                               prepare (points), turnOverrun (points|off),
                               idleMove (minutes), stampOwner (true|false),
+                              keepBackgroundWork (true|false),
                               mode (auto|advisory),
                               waitForReset (true|false), modelFallback (a,b | ""),
                               eventCommand, notice, modelNotice, resumeMessage,
@@ -501,8 +502,8 @@ func configText(c config.Config) string {
 	if mf == "" {
 		mf = "(off)"
 	}
-	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nprepare            %g points\nturnOverrun        %s\nidleMove           %d min\nstampOwner         %t\nmode               %s\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
-		c.Trigger, c.Threshold, c.Prepare, c.TurnOverrun, c.IdleMove, c.StampOwner, c.Mode, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
+	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nprepare            %g points\nturnOverrun        %s\nidleMove           %d min\nstampOwner         %t\nkeepBackgroundWork %t\nmode               %s\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
+		c.Trigger, c.Threshold, c.Prepare, c.TurnOverrun, c.IdleMove, c.StampOwner, c.KeepBackgroundWork, c.Mode, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
 }
 
 // hookPaths returns the user's real ~/.claude/settings.json and the absolute
@@ -1042,6 +1043,12 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "__handoff-schema" {
 		fmt.Println(supervise.StateSchema)
 		return
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "__hook" && os.Args[2] == "SessionStart" {
+		if out := hooks.StartContext(os.Stdin, os.Getenv); out != "" {
+			fmt.Print(out) // a note for the (re)started Claude
+		}
+		os.Exit(0)
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "__hook" {
 		code, msg := hooks.HandleHook(os.Args[2], os.Stdin, os.Getenv)

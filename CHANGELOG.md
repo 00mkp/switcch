@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## Unreleased — background work survives a move
+- **A move no longer waits on, or loses, background work.** Claude doesn't stop its background commands when switcch restarts it, and their output keeps going to the same file — but the resumed Claude would report them as stopped and never hear that they finished. switcch now follows them across the restart: the resumed Claude gets a note (through a new `SessionStart` hook) saying which commands are still running and where their output is, and when each finishes switcch posts a message in the chat with the end of its output. Chats with background work move like any other. `keepBackgroundWork false` restores the old caution.
+
 ## v0.1.14 — new chats on a full account
 - **A new chat started on an account past its line moves cleanly.** Such a chat is marked to move at once, so its first message is caught before it reaches Claude — no conversation has been saved yet. The move tried to resume that never-saved conversation ("No conversation found with session ID …") and Claude exited. Now it starts the conversation on the new account with your first message, and the chat follows the usual cycle from there (back to its home account after the reset).
 
