@@ -45,3 +45,30 @@ func TestInstallAddsSessionStart(t *testing.T) {
 		t.Fatal("the SessionStart hook is installed (the user's own SessionStart hooks are kept)")
 	}
 }
+
+// Finished background work, told with the user's next message.
+func TestPromptContextDeliversTheNoteOnce(t *testing.T) {
+	dir := t.TempDir()
+	own(t, dir)
+	_ = os.WriteFile(filepath.Join(dir, BgDoneFile), []byte("task bt1 finished"), 0o600)
+	out := PromptContext(env(dir))
+	if !strings.Contains(out, `"hookEventName":"UserPromptSubmit"`) || !strings.Contains(out, "task bt1 finished") {
+		t.Fatalf("prompt context: %q", out)
+	}
+	if PromptContext(env(dir)) != "" {
+		t.Fatal("once")
+	}
+}
+
+// /compact or /clear: not a restart switcch made — the note waits.
+func TestSessionStartNoteOnlyOnStartOrResume(t *testing.T) {
+	dir := t.TempDir()
+	own(t, dir)
+	_ = os.WriteFile(filepath.Join(dir, BgNoteFile), []byte("note"), 0o600)
+	if out := StartContext(strings.NewReader(`{"source":"compact"}`), env(dir)); out != "" {
+		t.Fatalf("compact: nothing, got %q", out)
+	}
+	if out := StartContext(strings.NewReader(`{"source":"resume"}`), env(dir)); out == "" {
+		t.Fatal("resume: delivered")
+	}
+}

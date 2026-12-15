@@ -272,14 +272,15 @@ func fakeSeams(t *testing.T, f fake, extraEnv ...string) string {
 	o18 := bgCheckEvery
 	t.Cleanup(func() { bgCheckEvery = o18 })
 	bgCheckEvery = 20 * time.Millisecond
-	o17 := procArgs
-	t.Cleanup(func() { procArgs = o17 })
-	procArgs = func(pid int) string {
-		if scriptedProcArgs != nil {
-			return scriptedProcArgs(pid)
+	o17, o19 := taskFileOf, procStart
+	t.Cleanup(func() { taskFileOf, procStart = o17, o19 })
+	taskFileOf = func(pid int) string { // never inspect real processes' files
+		if scriptedTaskFile != nil {
+			return scriptedTaskFile(pid)
 		}
 		return ""
 	}
+	procStart = func(int) string { return "" }
 	o16 := claudeProjects
 	t.Cleanup(func() { claudeProjects = o16 })
 	noProjects := t.TempDir()
@@ -638,7 +639,7 @@ var (
 	scriptedState    func(account.Account, int) (string, string, bool) // Claude's own state for the chat
 	scriptedComm     func(int) string                                  // a child process's executable
 	scriptedProjects string                                            // Claude's transcripts folder for the run
-	scriptedProcArgs func(int) string                                  // a child process's command line
+	scriptedTaskFile func(int) string                                  // the file a child process writes its output to
 	scriptedHandoffs atomic.Int32                                      // hot upgrades in the current scripted run
 )
 

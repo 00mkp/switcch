@@ -424,6 +424,7 @@ type chat struct {
 	// Background commands followed across restarts (background.go).
 	bgTasks      []bgTask
 	bgDone       []bgTask // finished, not yet told to the chat
+	bgDoneNoted  bool     // a next-message note for bgDone waits for the prompt hook
 	lastBgCheck  time.Time
 	upgradeFails int // checks of the current candidate that errored
 
@@ -446,6 +447,7 @@ type move struct {
 	quiet     bool   // reopen the conversation with no message (no turn)
 	cut       bool   // stops a running turn (turnOverrun)
 	holdNote  string // a stopped turn with nowhere to go: hold, with this note held
+	bgNotice  bool   // tells an idle chat that background work finished
 }
 
 // record writes this chat to the session registry (best-effort) when its
@@ -879,7 +881,7 @@ func (c *chat) tick() *move {
 	}
 	// Background commands that kept running across a restart: tell the chat
 	// when they finish.
-	if m := c.checkBackground(turn); m != nil {
+	if m := c.checkBackground(turn, now); m != nil {
 		return m
 	}
 	// Waiting for a reset: the user typing takes over; otherwise resume on time.
@@ -1141,6 +1143,10 @@ func Run(ctx context.Context, o Options) error {
 				}
 				if e, ok := c.commit(mv); ok {
 					m, nextEnv = mv, e
+					if mv.bgNotice { // told by this restart's message
+						c.bgDone, c.bgDoneNoted = nil, false
+						_ = os.Remove(filepath.Join(sigDir, hooks.BgDoneFile))
+					}
 				} else if mv.hasPrompt {
 					notify("switcch", "Couldn't deliver your message — please send it again: "+mv.prompt)
 				}

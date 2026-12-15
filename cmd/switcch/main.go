@@ -1055,6 +1055,11 @@ func main() {
 		if msg != "" {
 			fmt.Fprintln(os.Stderr, msg)
 		}
+		if code == 0 && os.Args[2] == "UserPromptSubmit" {
+			if out := hooks.PromptContext(os.Getenv); out != "" {
+				fmt.Print(out) // background work that finished, told with this message
+			}
+		}
 		os.Exit(code)
 	}
 	err := run(os.Args[1:])
