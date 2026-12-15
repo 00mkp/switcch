@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.14 — new chats on a full account
+- **A new chat started on an account past its line moves cleanly.** Such a chat is marked to move at once, so its first message is caught before it reaches Claude — no conversation has been saved yet. The move tried to resume that never-saved conversation ("No conversation found with session ID …") and Claude exited. Now it starts the conversation on the new account with your first message, and the chat follows the usual cycle from there (back to its home account after the reset).
+
 ## v0.1.13 — a second guard against the account screen
 - **Moves keep working even if Claude Code drops the setting v0.1.12 relies on.** When switcch starts a conversation on an account, it now also records that account as the conversation's owner in the transcript — what Claude's own "Copy" writes, minus the branch — so Claude's account check has nothing to object to. Verified with the setting off: a conversation owned by one account stopped at the screen; stamped to the account opening it, it simply continued. Only the owner records change; every other byte of the transcript stays as it was. `switcch config set stampOwner false` turns it off.
 

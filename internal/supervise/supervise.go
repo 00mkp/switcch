@@ -686,6 +686,9 @@ var procComm = func(pid int) string {
 
 // tick processes pending hook signals and timers; non-nil = move the chat.
 func (c *chat) tick() *move {
+	if exists(filepath.Join(c.sigDir, hooks.BusyFile)) {
+		c.hasConversation = true // a turn started: its message is saved (counted before anything else this tick)
+	}
 	c.reload() // settings or fallback lists changed while running
 	c.flushReports()
 	cfg := c.o.Config
@@ -784,6 +787,9 @@ func (c *chat) tick() *move {
 		c.sid = cmp.Or(strings.TrimSpace(string(b)), c.sid) // the hook records the session
 	}
 	turn := c.running(busy) // a turn is in progress (Claude's own state when known)
+	if turn {
+		c.hasConversation = true // a turn started: its message is saved (a caught message never starts one)
+	}
 	if busy && c.baseline == nil {
 		c.baseline = map[int]bool{}
 		for _, p := range childrenOf(c.pid) {
@@ -937,6 +943,9 @@ func (c *chat) commit(m *move) ([]string, bool) {
 func (c *chat) message(m *move) string {
 	if m.quiet {
 		return "" // reopen the conversation: no message, no turn
+	}
+	if m.fresh && m.hasPrompt {
+		return m.prompt // a new conversation: the user's message as is
 	}
 	var msg string
 	switch {
@@ -1202,6 +1211,12 @@ func Run(ctx context.Context, o Options) error {
 		}
 		if m.hasPrompt {
 			m.quiet = false // a message to deliver: not a quiet reopen
+		}
+		if !c.hasConversation {
+			// Nothing was ever saved (e.g. a new chat's first message was caught
+			// before reaching Claude): start the conversation there instead of
+			// resuming one that doesn't exist ("No conversation found").
+			m.fresh = true
 		}
 		captureBack(c.active)
 		c.carried, c.movedAt = "", time.Now()

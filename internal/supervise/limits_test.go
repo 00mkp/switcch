@@ -5,6 +5,7 @@ package supervise
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -239,5 +240,29 @@ func TestHandoffWhileClaudeWaitsOnADialog(t *testing.T) {
 		[]step{{10 * time.Millisecond, busySid}, {0, replace}, {0, when(handedOver(1), func(string) {})}})
 	if scriptedHandoffs.Load() != 1 {
 		t.Fatal("a chat waiting on a dialog must still be able to upgrade")
+	}
+}
+
+// A brand-new chat on an account past its line is marked to move at once, so
+// its first message is caught before it reaches Claude — no conversation
+// exists yet. The move must START the conversation on the new account with
+// that message (resuming a conversation that was never saved fails: "No
+// conversation found"). Seen live: `switcch work` with work at 91%.
+func TestNewChatMovedBeforeItsFirstMessageStartsFresh(t *testing.T) {
+	scriptedArgs = nil // a new chat, no --resume
+	firstMsg := func(d string) {
+		_ = hooks.WriteSignal(d, hooks.Signal{Kind: hooks.Intercept, SessionID: "sid-new", Prompt: "dig around, read only"})
+	}
+	l, _, _, _ := scripted(t, withRules(), []account.Account{limited(work, 95), personal}, map[int]float64{1: 91},
+		[]step{{0, when(armed, firstMsg)}, {0, when(launched(2), after(30, func(string) {}))}})
+	if len(l) != 2 || l[1].ConfigDir != "/profiles/personal" {
+		t.Fatalf("moved to personal: %+v", l)
+	}
+	a := l[1].Args
+	if slices.Contains(a, "--resume") || slices.Contains(a, "--continue") {
+		t.Fatalf("no conversation exists yet: start one, don't resume: %q", a)
+	}
+	if len(a) < 2 || a[len(a)-2] != "--" || a[len(a)-1] != "dig around, read only" {
+		t.Fatalf("the new conversation starts with the user's first message: %q", a)
 	}
 }

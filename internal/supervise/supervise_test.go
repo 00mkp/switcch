@@ -391,8 +391,13 @@ func TestRunRateLimitFailsOverToSameConversation(t *testing.T) {
 }
 
 func TestRunInterceptCarriesPromptVerbatim(t *testing.T) {
+	// A chat with a conversation (a brand-new one starts fresh instead: see
+	// TestNewChatMovedBeforeItsFirstMessageStartsFresh).
 	prompt := "- line one\nwith \"quotes\" and unicode ✓"
-	l := runFake(t, "intercept", prompt, []account.Account{work, personal})
+	l, _, err := runFakeErr(t, fake{act: "intercept", prompt: prompt, pool: []account.Account{work, personal}, claudeArgs: []string{"--resume", "sid-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(l) != 2 {
 		t.Fatalf("want 2 launches, got %d", len(l))
 	}
@@ -469,7 +474,7 @@ func TestRunTargetThatCannotPrepareIsSkipped(t *testing.T) {
 
 func TestRunInterceptWithUnpreparableTargetDeliversHere(t *testing.T) {
 	l, _, err := runFakeErr(t, fake{act: "intercept", prompt: "hello", pool: []account.Account{work, personal},
-		prepareFail: map[string]bool{"personal": true}})
+		prepareFail: map[string]bool{"personal": true}, claudeArgs: []string{"--resume", "sid-1"}})
 	if err != nil || len(l) != 2 || l[1].ConfigDir != "/profiles/work" {
 		t.Fatalf("the blocked prompt must be delivered on the current account: err=%v %+v", err, l)
 	}
@@ -502,7 +507,7 @@ func TestRunPromptTypedWhileStoppingIsCarried(t *testing.T) {
 		t.Fatalf("prompt typed during the stop was lost: %q", l[1].Args)
 	}
 	// Intercept move plus a second prompt during the stop: both arrive, in order.
-	l, _, err = runFakeErr(t, fake{act: "intercept", prompt: "first", termPrompt: "second", pool: []account.Account{work, personal}})
+	l, _, err = runFakeErr(t, fake{act: "intercept", prompt: "first", termPrompt: "second", pool: []account.Account{work, personal}, claudeArgs: []string{"--resume", "sid-1"}})
 	if err != nil || len(l) != 2 {
 		t.Fatalf("err=%v launches=%d", err, len(l))
 	}
