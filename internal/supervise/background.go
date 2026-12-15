@@ -98,8 +98,14 @@ func (c *chat) collectBackground() []bgTask {
 }
 
 // trackBackground (before Claude stops) adds the running Claude's background
-// commands to the ones switcch follows, moving finished ones to bgDone.
-func (c *chat) trackBackground() {
+// commands to the ones switcch follows, moving finished ones to bgDone. It
+// returns the pids first seen now (see pruneAfterStop).
+func (c *chat) trackBackground() map[int]bool {
+	known := map[int]bool{}
+	for _, t := range c.bgTasks {
+		known[t.PID] = true
+	}
+	fresh := map[int]bool{}
 	seen := map[int]bool{}
 	var keep []bgTask
 	for _, t := range append(c.bgTasks, c.collectBackground()...) {
@@ -109,7 +115,27 @@ func (c *chat) trackBackground() {
 		seen[t.PID] = true
 		if t.alive() {
 			keep = append(keep, t)
+			if !known[t.PID] {
+				fresh[t.PID] = true
+			}
 		} else if t.ID != "" && !c.bgDoneHas(t.ID) {
+			c.bgDone = append(c.bgDone, t)
+		}
+	}
+	c.bgTasks = keep
+	return fresh
+}
+
+// pruneAfterStop (after Claude stopped): a command that died during the stop
+// isn't still running. One first seen at this stop (likely a foreground
+// command Claude stopped) is dropped; one followed before finished on its own.
+func (c *chat) pruneAfterStop(fresh map[int]bool) {
+	var keep []bgTask
+	for _, t := range c.bgTasks {
+		switch {
+		case t.alive():
+			keep = append(keep, t)
+		case !fresh[t.PID] && t.ID != "" && !c.bgDoneHas(t.ID):
 			c.bgDone = append(c.bgDone, t)
 		}
 	}
@@ -129,6 +155,7 @@ func (c *chat) bgDoneHas(id string) bool {
 // what's still running and what finished meanwhile. The finished ones are
 // then told (cleared here, and from the next-message note).
 func (c *chat) writeBgNote() {
+	c.consumeBgDone() // what the prompt hook already told isn't repeated
 	p := filepath.Join(c.sigDir, hooks.BgNoteFile)
 	if len(c.bgTasks) == 0 && len(c.bgDone) == 0 {
 		_ = os.Remove(p)
@@ -148,7 +175,7 @@ func (c *chat) writeBgNote() {
 	_ = os.WriteFile(p, []byte(b.String()), 0o600)
 	c.bgDone = nil
 	_ = os.Remove(filepath.Join(c.sigDir, hooks.BgDoneFile))
-	c.bgDoneNoted = false
+	c.bgDoneNoted, c.bgNotedIDs = false, nil
 }
 
 func describeBg(t bgTask) string {
@@ -183,11 +210,13 @@ func clean(s string, max int) string {
 // checkBackground (every few seconds): notices followed commands that have
 // finished. They're told with the user's next message (a note the prompt hook
 // adds) or with the next restart; a chat left idle past idleMove is restarted
-// to tell it — unless it's holding, waiting for a reset or about to move.
+// to tell it — unless it's holding, waiting for a reset, about to move, or on
+// an account that's out. idleMove 0: never restarted for it.
 func (c *chat) checkBackground(turn bool, now time.Time) *move {
 	if len(c.bgTasks) == 0 && len(c.bgDone) == 0 {
 		return nil
 	}
+	c.consumeBgDone() // first: what the hook told, before adding new finishes
 	if time.Since(c.lastBgCheck) >= bgCheckEvery {
 		c.lastBgCheck = time.Now()
 		var still []bgTask
@@ -203,20 +232,50 @@ func (c *chat) checkBackground(turn bool, now time.Time) *move {
 	if len(c.bgDone) == 0 {
 		return nil
 	}
-	notePath := filepath.Join(c.sigDir, hooks.BgDoneFile)
-	if c.bgDoneNoted && !exists(notePath) {
-		c.bgDone, c.bgDoneNoted = nil, false // the prompt hook told it
-		return nil
-	}
-	text := c.bgDoneText()
-	_ = os.WriteFile(notePath, []byte(text), 0o600)
-	c.bgDoneNoted = true
-	wait := time.Duration(max(c.o.Config.IdleMove, 2)) * time.Minute
-	if turn || c.holding || !c.waitUntil.IsZero() || c.armedTo != nil || c.sid == "" || now.Sub(c.idle) < wait {
+	c.noteBgDone()
+	if c.o.Config.IdleMove <= 0 || turn || c.holding || !c.waitUntil.IsZero() || c.armedTo != nil || c.sid == "" ||
+		now.Sub(c.idle) < time.Duration(max(c.o.Config.IdleMove, 2))*time.Minute ||
+		c.limitedFresh(c.active) || c.pastOwnLimit(c.active, now) {
 		return nil // told with the next message, or the next restart
 	}
-	return &move{to: c.active, limit: 100, prompt: text, hasPrompt: true, bgNotice: true}
+	return &move{to: c.active, limit: 100, prompt: c.bgDoneText(), hasPrompt: true, bgNotice: true}
 }
+
+// consumeBgDone: the prompt hook took the next-message note — those finishes
+// are told (only those: ones noted since stay).
+func (c *chat) consumeBgDone() {
+	if !c.bgDoneNoted || exists(filepath.Join(c.sigDir, hooks.BgDoneFile)) {
+		return
+	}
+	told := map[string]bool{}
+	for _, id := range c.bgNotedIDs {
+		told[id] = true
+	}
+	var keep []bgTask
+	for _, t := range c.bgDone {
+		if !told[t.ID] {
+			keep = append(keep, t)
+		}
+	}
+	c.bgDone, c.bgDoneNoted, c.bgNotedIDs = keep, false, nil
+}
+
+// noteBgDone leaves the next-message note — written only when it changes.
+func (c *chat) noteBgDone() {
+	var ids []string
+	for _, t := range c.bgDone {
+		ids = append(ids, t.ID)
+	}
+	if c.bgDoneNoted && strings.Join(ids, ",") == strings.Join(c.bgNotedIDs, ",") {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(c.sigDir, hooks.BgDoneFile), []byte(c.bgDoneText()), 0o600)
+	c.bgDoneNoted, c.bgNotedIDs = true, ids
+}
+
+// bgNoticeFailed: the restart to tell the chat couldn't be made — try again
+// after another idle period, quietly (it's not the user's message).
+func (c *chat) bgNoticeFailed() { c.idle = clock() }
 
 func (c *chat) bgDoneText() string {
 	var b strings.Builder
@@ -259,7 +318,7 @@ func bgCommands(sid string) map[string]string {
 
 // taskID finds Claude's task id in a Bash result: started in the background,
 // or moved there after its timeout.
-var taskID = regexp.MustCompile(`\A(?:Command running in background with ID: |Command did not complete within [^\n]*? and was moved to the background \(ID: )([A-Za-z0-9_-]+)`)
+var taskID = regexp.MustCompile(`\A(?:Command running in background with ID: |Command did not complete within [^\n]*? and was moved to the background \(ID: |Command was moved to the background \(ID: )([A-Za-z0-9_-]+)`)
 
 func scanBashLine(line []byte, cmds, out map[string]string) {
 	var e struct {

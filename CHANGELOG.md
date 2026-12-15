@@ -2,7 +2,7 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
-## Unreleased — background work survives a move
+## v0.1.15 — background work survives a move
 - **A move no longer waits on, or loses, background work.** Claude doesn't stop its background commands when switcch restarts it, and their output keeps going to the same file — but the resumed Claude would report them as stopped and never hear that they finished. switcch now follows them across the restart: a background command is recognised exactly (a shell whose output goes to one of Claude's task files — hooks and the status line never count), the resumed Claude is told what's still running and where its output is (a new `SessionStart` hook), and when a command finishes the chat is told — with your next message, or by a restart if the chat has sat idle past `idleMove` (never while it's held, waiting for a reset or about to move). Notes name the task and its file; command output is never pasted in. `keepBackgroundWork false` restores the old caution.
 
 ## v0.1.14 — new chats on a full account

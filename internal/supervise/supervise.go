@@ -425,6 +425,7 @@ type chat struct {
 	bgTasks      []bgTask
 	bgDone       []bgTask // finished, not yet told to the chat
 	bgDoneNoted  bool     // a next-message note for bgDone waits for the prompt hook
+	bgNotedIDs   []string // the task ids in that note
 	lastBgCheck  time.Time
 	upgradeFails int // checks of the current candidate that errored
 
@@ -1147,6 +1148,8 @@ func Run(ctx context.Context, o Options) error {
 						c.bgDone, c.bgDoneNoted = nil, false
 						_ = os.Remove(filepath.Join(sigDir, hooks.BgDoneFile))
 					}
+				} else if mv.bgNotice {
+					c.bgNoticeFailed() // not the user's message: retry later, quietly
 				} else if mv.hasPrompt {
 					notify("switcch", "Couldn't deliver your message — please send it again: "+mv.prompt)
 				}
@@ -1197,10 +1200,14 @@ func Run(ctx context.Context, o Options) error {
 			win, _ := c.bindingWindow(c.active, wl)
 			c.announceMove(c.active, m.to, win, m.limit < 0 && !m.cut)
 		}
+		var freshBg map[int]bool
 		if c.o.Config.KeepBackgroundWork {
-			c.trackBackground() // before Claude stops: what's running in the background
+			freshBg = c.trackBackground() // before Claude stops: what's running in the background
 		}
 		stopChild(proc, exited)
+		if c.o.Config.KeepBackgroundWork {
+			c.pruneAfterStop(freshBg) // what died with the stop isn't "still running"
+		}
 		if m.holdNote != "" {
 			// A stopped turn with nowhere to go: held (note and messages queued
 			// before the stop); Claude reopens quietly.
@@ -1240,7 +1247,7 @@ func Run(ctx context.Context, o Options) error {
 		}
 		captureBack(c.active)
 		c.carried, c.movedAt = "", time.Now()
-		if m.hasPrompt {
+		if m.hasPrompt && !m.bgNotice { // switcch's own notice isn't "your message"
 			c.carried = m.prompt
 		}
 		msg := c.message(m)
@@ -1249,7 +1256,9 @@ func Run(ctx context.Context, o Options) error {
 		}
 		c.arrived(m, leave)
 		c.returning = false
-		c.manualStay = m.manual && m.to.Slot != c.active.Slot
+		if !m.bgNotice { // a restart to tell the chat keeps how it got here
+			c.manualStay = m.manual && m.to.Slot != c.active.Slot
+		}
 		if m.to.Slot != c.active.Slot { // new account: its own model allowances
 			c.model, c.triedModels = "", map[string]bool{}
 		}

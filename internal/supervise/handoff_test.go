@@ -119,7 +119,7 @@ func TestHandoffStateCoversChat(t *testing.T) {
 	rebuilt := map[string]bool{"o": true, "sigDir": true, "mroot": true, "claude": true, "spec": true, "specLoaded": true,
 		"lastReload": true, "lastHomeCheck": true, "lastHoldCheck": true, "lastPoll": true, "exeID": true, "lastUpgradeCheck": true, "skipExe": true,
 		"upgrade": true, "upgradeFails": true, "reports": true, "lastReportCheck": true,
-		"lastCutCheck": true, "hot": true, "lastBgCheck": true, "bgDoneNoted": true}
+		"lastCutCheck": true, "hot": true, "lastBgCheck": true}
 	ts := time.Unix(1_800_000_000, 0)
 	pool := []account.Account{work, personal}
 	c := &chat{o: Options{Pool: pool, Config: config.Defaults()}, active: personal, sid: "s", pid: 42,
@@ -128,7 +128,7 @@ func TestHandoffStateCoversChat(t *testing.T) {
 		holding: true, reserveSlot: 2, reserveUntil: ts, waitUntil: ts, waitSince: ts, waitFor: work,
 		hasConversation: true, started: ts, cwd: "/x", recordedSid: "r", recordedFor: 2,
 		armedLim: 95, armedAt: ts, manualStay: true, idle: ts,
-		bgTasks: []bgTask{{ID: "b1", Command: "make", Output: "/o", PID: 7}}, bgDone: []bgTask{{ID: "b0", PID: 6}}, baseline: map[int]bool{7: true}, carried: "msg", movedAt: ts}
+		bgTasks: []bgTask{{ID: "b1", Command: "make", Output: "/o", PID: 7}}, bgDone: []bgTask{{ID: "b0", PID: 6}}, bgDoneNoted: true, bgNotedIDs: []string{"b0"}, baseline: map[int]bool{7: true}, carried: "msg", movedAt: ts}
 	c.armedTo = &c.o.Pool[1]
 	st := c.save()
 	d := &chat{o: Options{Pool: pool, Config: config.Defaults()}}
