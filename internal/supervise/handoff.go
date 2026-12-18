@@ -116,6 +116,7 @@ type state struct {
 	AnnouncedOver   bool              `json:"announcedOver,omitempty"`
 	Holding         bool              `json:"holding,omitempty"`
 	ReserveSlot     int               `json:"reserveSlot,omitempty"`
+	ReserveOpen     bool              `json:"reserveOpen,omitempty"`
 	ReserveUntil    time.Time         `json:"reserveUntil"`
 	WaitUntil       time.Time         `json:"waitUntil"`
 	WaitSince       time.Time         `json:"waitSince"`
@@ -167,7 +168,7 @@ func ReadHandoff(p string) (Options, int, error) {
 func (c *chat) save() state {
 	s := state{Schema: StateSchema, SigDir: c.sigDir, Active: c.active, Sid: c.sid, Pid: c.pid, Failed: c.failed,
 		Model: c.model, TriedModels: c.triedModels, Capped: c.capped, Returning: c.returning, AnnouncedOver: c.announcedOver,
-		Holding: c.holding, ReserveSlot: c.reserveSlot, ReserveUntil: c.reserveUntil,
+		Holding: c.holding, ReserveSlot: c.reserveSlot, ReserveUntil: c.reserveUntil, ReserveOpen: c.reserveOpen,
 		WaitUntil: c.waitUntil, WaitSince: c.waitSince, WaitFor: c.waitFor, HasConversation: c.hasConversation,
 		Started: c.started, Cwd: c.cwd, RecordedSid: c.recordedSid, RecordedFor: c.recordedFor,
 		ArmedLim: c.armedLim, ArmedAt: c.armedAt, ManualStay: c.manualStay, BgTasks: c.bgTasks, BgDone: c.bgDone, BgDoneNoted: c.bgDoneNoted, BgNotedIDs: c.bgNotedIDs, Idle: c.idle, Baseline: c.baseline, Carried: c.carried, MovedAt: c.movedAt}
@@ -189,7 +190,7 @@ func (c *chat) restore(s state) error {
 	c.active, c.sid, c.pid = s.Active, s.Sid, s.Pid
 	c.failed, c.model, c.triedModels, c.capped = orEmpty(s.Failed), s.Model, orEmpty(s.TriedModels), orEmpty(s.Capped)
 	c.returning, c.announcedOver = s.Returning, s.AnnouncedOver
-	c.holding, c.reserveSlot, c.reserveUntil = s.Holding, s.ReserveSlot, s.ReserveUntil
+	c.holding, c.reserveSlot, c.reserveUntil, c.reserveOpen = s.Holding, s.ReserveSlot, s.ReserveUntil, s.ReserveOpen
 	c.waitUntil, c.waitSince, c.waitFor = s.WaitUntil, s.WaitSince, s.WaitFor
 	c.hasConversation, c.started, c.cwd, c.recordedSid, c.recordedFor = s.HasConversation, s.Started, s.Cwd, s.RecordedSid, s.RecordedFor
 	c.armedLim, c.armedAt, c.idle, c.baseline, c.carried, c.movedAt = s.ArmedLim, s.ArmedAt, s.Idle, s.Baseline, s.Carried, s.MovedAt

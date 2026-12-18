@@ -55,11 +55,19 @@ func (c *chat) unhold() {
 // window whose reset has already passed doesn't count (a stale reading must not
 // hold a chat past the reset) — and this chat hasn't been given a's reserve.
 func (c *chat) pastOwnLimit(a account.Account, now time.Time) bool {
-	if a.Limit <= 0 || (c.reserveSlot == a.Slot && now.Before(c.reserveUntil)) {
+	if a.Limit <= 0 || (c.reserveSlot == a.Slot && !c.reserveOpen && now.Before(c.reserveUntil)) {
 		return false
 	}
 	u, err := usageOf(a)
 	if err != nil {
+		return false
+	}
+	if c.reserveSlot == a.Slot && c.reserveOpen { // use-reserve before usage could be read: until this reset
+		if at, _ := c.bindingWindow(a, a.Limit); at.After(now) {
+			c.reserveUntil, c.reserveOpen = at, false
+		} else {
+			c.reserveUntil, c.reserveOpen = now.Add(limitedTTL), false
+		}
 		return false
 	}
 	for _, w := range []usage.Window{u.FiveHour, u.SevenDay} {
@@ -110,21 +118,25 @@ func (c *chat) deliver(to account.Account, returning bool, prompts []string) *mo
 	return m
 }
 
-// useReserve: the user typed "switcch use-reserve" in this chat.
+// useReserve: the user typed "switcch use-reserve" in this chat. The chat may
+// use its account past its limit until the reset — whether it's held already
+// or not yet (sent ahead of the limit, or before the hold reached it).
 func (c *chat) useReserve(now time.Time, busy bool) *move {
-	if !c.holding {
-		msg := fmt.Sprintf("This chat isn't being held — %s is under its limit.", name(c.active))
-		if c.active.Limit <= 0 {
-			msg = fmt.Sprintf("%s has no limit set (switcch limit), so there's no reserve to use.", name(c.active))
-		}
-		notify("switcch", msg)
+	a := c.active
+	if a.Limit <= 0 {
+		notify("switcch", fmt.Sprintf("%s has no limit set (switcch limit), so there's no reserve to use.", name(a)))
 		return nil
 	}
-	at, _ := c.bindingWindow(c.active, c.active.Limit)
-	if !at.After(now) {
-		at = now.Add(limitedTTL)
+	at, label := c.bindingWindow(a, a.Limit)
+	c.reserveSlot, c.reserveUntil, c.reserveOpen = a.Slot, at, !at.After(now) // open: set once usage is read
+	if !c.holding {
+		until := "its next reset"
+		if !c.reserveOpen {
+			until = "the " + label + " reset (" + at.Local().Format("Mon 3:04 PM") + ")"
+		}
+		notify("switcch", fmt.Sprintf("This chat can use %s's reserve (past its %.0f%% limit) until %s.", name(a), a.Limit, until))
+		return nil
 	}
-	c.reserveSlot, c.reserveUntil = c.active.Slot, at
 	if busy || c.backgroundWork() {
 		c.unhold() // the held messages follow once the running work is done
 		return nil

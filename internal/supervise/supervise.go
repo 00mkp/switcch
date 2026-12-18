@@ -382,6 +382,7 @@ type chat struct {
 	// The reserve (see reserve.go).
 	holding       bool      // at the account's own limit: new messages are held
 	reserveSlot   int       // "switcch use-reserve": this account may be used…
+	reserveOpen   bool      // use-reserve before usage was readable: its end is set at the next reading
 	reserveUntil  time.Time // …past its limit until then
 	lastHoldCheck time.Time
 

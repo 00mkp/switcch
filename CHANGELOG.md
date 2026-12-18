@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.16 — use-reserve works ahead of time
+- **`switcch use-reserve` before the chat is held now counts.** Sent before a chat's first message (or before switcch had applied the hold), it used to say "This chat isn't being held — … is under its limit" and do nothing, and the next message was held anyway. Now it always gives the chat the reserve until the account resets, held or not, and says so. If usage can't be read at that moment, the reserve lasts until the reset switcch reads next.
+
 ## v0.1.15 — background work survives a move
 - **A move no longer waits on, or loses, background work.** Claude doesn't stop its background commands when switcch restarts it, and their output keeps going to the same file — but the resumed Claude would report them as stopped and never hear that they finished. switcch now follows them across the restart: a background command is recognised exactly (a shell whose output goes to one of Claude's task files — hooks and the status line never count), the resumed Claude is told what's still running and where its output is (a new `SessionStart` hook), and when a command finishes the chat is told — with your next message, or by a restart if the chat has sat idle past `idleMove` (never while it's held, waiting for a reset or about to move). Notes name the task and its file; command output is never pasted in. `keepBackgroundWork false` restores the old caution.
 

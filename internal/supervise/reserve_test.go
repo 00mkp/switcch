@@ -142,3 +142,44 @@ func TestHeldWorkChatGoesWhereThereIsRoom(t *testing.T) {
 		t.Fatalf("held message carried: %v", l[1].Args)
 	}
 }
+
+// use-reserve sent before the chat is held (before its first message, or
+// before the hold check got to it) still gives the chat the reserve: it's
+// never held, and its next message goes through.
+func TestUseReserveBeforeTheHold(t *testing.T) {
+	var readable atomic.Bool // a just-started chat: usage not read yet
+	scriptedUsage = func(account.Account) (usage.Usage, error) {
+		if !readable.Load() {
+			return usage.Usage{}, os.ErrNotExist
+		}
+		return usage.Usage{SevenDay: usage.Window{Utilization: 91, HasReset: true, ResetsAt: clock().Add(48 * time.Hour)}}, nil
+	}
+	t.Cleanup(func() { scriptedUsage = nil })
+	var everHeld bool
+	l, _, notes, _ := scripted(t, proactive(), []account.Account{reservedPersonal()}, nil,
+		[]step{{0, useReserve}, {20 * time.Millisecond, func(string) { readable.Store(true) }},
+			{0, after(200, func(d string) { everHeld = holding(d) })}})
+	if everHeld {
+		t.Fatal("use-reserve first: the chat must not be held afterwards")
+	}
+	if len(l) != 1 {
+		t.Fatalf("nothing held, nothing to deliver: no restart, got %+v", l)
+	}
+	if s := strings.Join(notes, "\n"); strings.Contains(s, "isn't being held") || !strings.Contains(s, "reserve") {
+		t.Fatalf("says the chat now has the reserve: %q", notes)
+	}
+}
+
+// Ahead of the limit: use-reserve is remembered until the reset.
+func TestUseReserveAheadOfTheLimit(t *testing.T) {
+	var pct atomic.Int64
+	pct.Store(50)
+	personalAt(t, &pct)
+	var everHeld bool
+	l, _, _, _ := scripted(t, proactive(), []account.Account{reservedPersonal()}, nil,
+		[]step{{0, useReserve}, {20 * time.Millisecond, func(string) { pct.Store(95) }},
+			{0, after(200, func(d string) { everHeld = holding(d) })}})
+	if everHeld || len(l) != 1 {
+		t.Fatalf("reserve granted ahead of the limit: never held (held=%v, launches %d)", everHeld, len(l))
+	}
+}
