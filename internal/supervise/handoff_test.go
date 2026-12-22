@@ -119,13 +119,13 @@ func TestHandoffStateCoversChat(t *testing.T) {
 	rebuilt := map[string]bool{"o": true, "sigDir": true, "mroot": true, "claude": true, "spec": true, "specLoaded": true,
 		"lastReload": true, "lastHomeCheck": true, "lastHoldCheck": true, "lastPoll": true, "exeID": true, "lastUpgradeCheck": true, "skipExe": true,
 		"upgrade": true, "upgradeFails": true, "reports": true, "lastReportCheck": true,
-		"lastCutCheck": true, "hot": true, "lastBgCheck": true}
+		"lastCutCheck": true, "hot": true, "lastBgCheck": true, "lastWaitCheck": true}
 	ts := time.Unix(1_800_000_000, 0)
 	pool := []account.Account{work, personal}
 	c := &chat{o: Options{Pool: pool, Config: config.Defaults()}, active: personal, sid: "s", pid: 42,
 		failed: map[int]bool{3: true}, model: "sonnet", triedModels: map[string]bool{"opus": true}, capped: map[int]time.Time{1: ts},
-		away: &away{window: "weekly", resetsAt: ts, since: ts, sticky: true}, returning: true, announcedOver: true,
-		holding: true, reserveSlot: 2, reserveUntil: ts, reserveOpen: true, waitUntil: ts, waitSince: ts, waitFor: work,
+		away: &away{window: "weekly", resetsAt: ts, since: ts, sticky: true, left: 93}, returning: true, announcedOver: true,
+		holding: true, reserveSlot: 2, reserveUntil: ts, reserveOpen: true, waitUntil: ts, waitSince: ts, waitFor: work, waitLeft: 100, waitFrom: ts, lastWaitCheck: ts,
 		hasConversation: true, started: ts, cwd: "/x", recordedSid: "r", recordedFor: 2,
 		armedLim: 95, armedAt: ts, manualStay: true, idle: ts,
 		bgTasks: []bgTask{{ID: "b1", Command: "make", Output: "/o", PID: 7}}, bgDone: []bgTask{{ID: "b0", PID: 6}}, bgDoneNoted: true, bgNotedIDs: []string{"b0"}, baseline: map[int]bool{7: true}, carried: "msg", movedAt: ts}

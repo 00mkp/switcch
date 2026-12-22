@@ -97,6 +97,7 @@ type savedAway struct {
 	ResetsAt time.Time `json:"resetsAt"`
 	Since    time.Time `json:"since"`
 	Sticky   bool      `json:"sticky"`
+	Left     float64   `json:"left,omitempty"`
 }
 
 // state is what crosses a hot upgrade (JSON; add fields, never repurpose).
@@ -121,6 +122,8 @@ type state struct {
 	WaitUntil       time.Time         `json:"waitUntil"`
 	WaitSince       time.Time         `json:"waitSince"`
 	WaitFor         account.Account   `json:"waitFor"`
+	WaitLeft        float64           `json:"waitLeft,omitempty"`
+	WaitFrom        time.Time         `json:"waitFrom"`
 	HasConversation bool              `json:"hasConversation,omitempty"`
 	Started         time.Time         `json:"started"`
 	Cwd             string            `json:"cwd"`
@@ -169,14 +172,14 @@ func (c *chat) save() state {
 	s := state{Schema: StateSchema, SigDir: c.sigDir, Active: c.active, Sid: c.sid, Pid: c.pid, Failed: c.failed,
 		Model: c.model, TriedModels: c.triedModels, Capped: c.capped, Returning: c.returning, AnnouncedOver: c.announcedOver,
 		Holding: c.holding, ReserveSlot: c.reserveSlot, ReserveUntil: c.reserveUntil, ReserveOpen: c.reserveOpen,
-		WaitUntil: c.waitUntil, WaitSince: c.waitSince, WaitFor: c.waitFor, HasConversation: c.hasConversation,
+		WaitUntil: c.waitUntil, WaitSince: c.waitSince, WaitFor: c.waitFor, WaitLeft: c.waitLeft, WaitFrom: c.waitFrom, HasConversation: c.hasConversation,
 		Started: c.started, Cwd: c.cwd, RecordedSid: c.recordedSid, RecordedFor: c.recordedFor,
 		ArmedLim: c.armedLim, ArmedAt: c.armedAt, ManualStay: c.manualStay, BgTasks: c.bgTasks, BgDone: c.bgDone, BgDoneNoted: c.bgDoneNoted, BgNotedIDs: c.bgNotedIDs, Idle: c.idle, Baseline: c.baseline, Carried: c.carried, MovedAt: c.movedAt}
 	if c.armedTo != nil {
 		s.ArmedTo = c.armedTo.Slot
 	}
 	if a := c.away; a != nil {
-		s.Away = &savedAway{Window: a.window, ResetsAt: a.resetsAt, Since: a.since, Sticky: a.sticky}
+		s.Away = &savedAway{Window: a.window, ResetsAt: a.resetsAt, Since: a.since, Sticky: a.sticky, Left: a.left}
 	}
 	return s
 }
@@ -191,7 +194,7 @@ func (c *chat) restore(s state) error {
 	c.failed, c.model, c.triedModels, c.capped = orEmpty(s.Failed), s.Model, orEmpty(s.TriedModels), orEmpty(s.Capped)
 	c.returning, c.announcedOver = s.Returning, s.AnnouncedOver
 	c.holding, c.reserveSlot, c.reserveUntil, c.reserveOpen = s.Holding, s.ReserveSlot, s.ReserveUntil, s.ReserveOpen
-	c.waitUntil, c.waitSince, c.waitFor = s.WaitUntil, s.WaitSince, s.WaitFor
+	c.waitUntil, c.waitSince, c.waitFor, c.waitLeft, c.waitFrom = s.WaitUntil, s.WaitSince, s.WaitFor, s.WaitLeft, s.WaitFrom
 	c.hasConversation, c.started, c.cwd, c.recordedSid, c.recordedFor = s.HasConversation, s.Started, s.Cwd, s.RecordedSid, s.RecordedFor
 	c.armedLim, c.armedAt, c.idle, c.baseline, c.carried, c.movedAt = s.ArmedLim, s.ArmedAt, s.Idle, s.Baseline, s.Carried, s.MovedAt
 	c.manualStay = s.ManualStay
@@ -201,7 +204,7 @@ func (c *chat) restore(s state) error {
 	}
 	c.away = nil
 	if a := s.Away; a != nil {
-		c.away = &away{window: a.Window, resetsAt: a.ResetsAt, since: a.Since, sticky: a.Sticky}
+		c.away = &away{window: a.Window, resetsAt: a.ResetsAt, since: a.Since, sticky: a.Sticky, left: a.Left}
 	}
 	c.armedTo = nil
 	for i := range c.o.Pool {

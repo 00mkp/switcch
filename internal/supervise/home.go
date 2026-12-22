@@ -21,6 +21,35 @@ type away struct {
 	resetsAt time.Time // when that window resets (zero = unknown)
 	since    time.Time // when it left (clock())
 	sticky   bool      // a deliberate manual move: stays unless returnAfterManualMove
+	left     float64   // home's usage when it left (0 = not recorded: older switcch)
+}
+
+// earlyResetDrop: within a window usage only ever goes up, so a reading this
+// many points under where it was means the window was reset early (e.g. a
+// limit reset granted mid-week: usage back to 0, the reset time unchanged).
+const earlyResetDrop = 20.0
+
+// earlyReset: a, which was at `left` (0 = unknown: its leave line) as of
+// `since`, has a reading taken after that showing it reset before its
+// scheduled reset `due` — far under where it was and under its leave line —
+// and it hasn't refused a chat (a limit, or a model cap) lately. From `due`
+// on, the scheduled-reset checks decide.
+func (c *chat) earlyReset(a account.Account, left float64, since, due, now time.Time) bool {
+	if due.IsZero() || !now.Before(due) || c.limitedFresh(a) {
+		return false
+	}
+	u, readAt, err := usageFresh(a)
+	if err != nil || !readAt.After(since) {
+		return false
+	}
+	if left <= 0 {
+		left = c.leaveLine(a)
+	}
+	if p := peakNow(u, now); p > left-earlyResetDrop || p >= c.leaveLine(a) {
+		return false
+	}
+	t, ok := c.capped[a.Slot]
+	return !ok || time.Since(t) >= limitedTTL
 }
 
 func (c *chat) home() account.Account { return c.o.Pool[0] }
@@ -122,7 +151,11 @@ func (c *chat) leaving(m *move) *away {
 		return nil
 	}
 	at, label := c.bindingWindow(h, c.leaveLine(h))
-	return &away{window: label, resetsAt: at, since: clock(), sticky: m.manual && !c.homeOverLine()}
+	left := 0.0
+	if u, err := usageOf(h); err == nil {
+		left = peakNow(u, clock())
+	}
+	return &away{window: label, resetsAt: at, since: clock(), sticky: m.manual && !c.homeOverLine(), left: left}
 }
 
 // arrived updates the away record once the move is done.
@@ -144,6 +177,9 @@ func (c *chat) homeReady(now time.Time) bool {
 	a := c.away
 	if a == nil || c.o.Config.ReturnHome != "auto" || (a.sticky && !c.o.Config.ReturnAfterManualMove) {
 		return false
+	}
+	if !c.failed[c.home().Slot] && c.earlyReset(c.home(), a.left, a.since, a.resetsAt, now) {
+		return true // reset before its scheduled time
 	}
 	freshAfter := a.resetsAt
 	if a.resetsAt.IsZero() {

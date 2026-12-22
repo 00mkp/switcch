@@ -372,3 +372,96 @@ func TestReturnWaitsOutTheGrace(t *testing.T) {
 		t.Fatalf("after the grace it returns: %s", accounts(l))
 	}
 }
+
+// workWeekly: work's weekly window resets in 4 days; its usage is *pct
+// (changeable mid-test, e.g. a mid-week limit reset that zeroes usage but
+// keeps the reset time). Personal has room.
+func workWeekly(t *testing.T, pct *atomic.Int64) {
+	t.Helper()
+	scriptedAct, scriptedWait = "block-always", "3s"
+	resetAt := clock().Add(96 * time.Hour)
+	scriptedUsage = func(a account.Account) (usage.Usage, error) {
+		if a.Slot != work.Slot {
+			return usage.Usage{SevenDay: usage.Window{Utilization: 10, HasReset: true, ResetsAt: resetAt}}, nil
+		}
+		return usage.Usage{SevenDay: usage.Window{Utilization: float64(pct.Load()), HasReset: true, ResetsAt: resetAt}}, nil
+	}
+	t.Cleanup(func() { scriptedAct, scriptedWait, scriptedUsage = "", "", nil })
+}
+
+// A limit reset mid-week (usage back to ~0, same reset time): chats that left
+// work come back without waiting for the scheduled reset.
+func TestReturnHomeAfterAnEarlyReset(t *testing.T) {
+	var pct atomic.Int64
+	pct.Store(100)
+	workWeekly(t, &pct)
+	l, _, _, _ := scripted(t, reactive(), []account.Account{work, personal}, nil,
+		[]step{{10 * time.Millisecond, hardLimit},
+			{0, when(launched(2), after(100, func(string) { pct.Store(0) }))},
+			{0, when(homeArmed, stopped)}})
+	if accounts(l) != "work,personal,work" {
+		t.Fatalf("work was reset early: back home, got %s", accounts(l))
+	}
+}
+
+// No drop (a hard limit while the reading still showed room): no early return.
+func TestNoEarlyReturnWithoutADrop(t *testing.T) {
+	var pct atomic.Int64
+	pct.Store(60)
+	workWeekly(t, &pct)
+	l, _, _, _ := scripted(t, reactive(), []account.Account{work, personal}, nil,
+		[]step{{10 * time.Millisecond, hardLimit},
+			{0, when(launched(2), after(400, stopped))}})
+	if accounts(l) != "work,personal" {
+		t.Fatalf("usage never dropped: wait for the scheduled reset, got %s", accounts(l))
+	}
+}
+
+// Chats that left before switcch recorded usage at departure (older away
+// records) also come back once home's usage is far under its line.
+func TestEarlyResetForOlderAwayRecords(t *testing.T) {
+	var pct atomic.Int64
+	pct.Store(0)
+	workWeekly(t, &pct)
+	o := usageFresh
+	t.Cleanup(func() { usageFresh = o })
+	usageFresh = func(a account.Account) (usage.Usage, time.Time, error) { // never the real cache
+		u, err := scriptedUsage(a)
+		return u, clock(), err
+	}
+	c := &chat{o: Options{Config: proactive(), Pool: []account.Account{work, personal}}, active: personal, mroot: t.TempDir(),
+		away: &away{window: "weekly", resetsAt: clock().Add(96 * time.Hour), since: clock().Add(-time.Hour)}}
+	c.o.Config.ReturnHome = "auto"
+	if !c.homeReady(clock()) {
+		t.Fatal("home at 0% well before its scheduled reset (older record): ready")
+	}
+	pct.Store(int64(c.leaveLine(work)) - 10)
+	if c.homeReady(clock()) {
+		t.Fatal("home at 80% (just under the line): not a reset — wait")
+	}
+}
+
+// Waiting for a reset with every account out: an early reset resumes the chat.
+func TestWaitForResetResumesOnAnEarlyReset(t *testing.T) {
+	var pct atomic.Int64
+	pct.Store(100)
+	scriptedAct, scriptedWait = "block-always", "3s"
+	resetAt := clock().Add(96 * time.Hour)
+	scriptedUsage = func(a account.Account) (usage.Usage, error) {
+		v := 100.0
+		if a.Slot == work.Slot {
+			v = float64(pct.Load())
+		}
+		return usage.Usage{SevenDay: usage.Window{Utilization: v, HasReset: true, ResetsAt: resetAt}}, nil
+	}
+	t.Cleanup(func() { scriptedAct, scriptedWait, scriptedUsage = "", "", nil })
+	c := reactive()
+	c.WaitForReset = true
+	l, _, _, _ := scripted(t, c, []account.Account{work, personal}, nil,
+		[]step{{10 * time.Millisecond, hardLimit},
+			{0, after(150, func(string) { pct.Store(0) })},
+			{0, when(launched(2), after(100, func(string) {}))}})
+	if len(l) < 2 || l[1].ConfigDir != "/profiles/work" {
+		t.Fatalf("work reset early: the waiting chat resumes on it, got %s", accounts(l))
+	}
+}

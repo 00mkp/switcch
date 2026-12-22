@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.17 — early resets bring chats back
+- **A limit reset before its scheduled time is noticed.** A mid-week reset (like a gifted limit reset) zeroes an account's usage but keeps its reset time, so chats that had left it stayed away — and chats waiting for it kept waiting — until the old scheduled reset. Now a fresh reading taken after a chat left, 20+ points under the usage when it left and under the account's line, counts as a reset: chats return home (or resume from a wait) right away. A hard limit or model cap on that account within the last 30 minutes still blocks it, so a lagging reading can't bounce a chat back onto a full account.
+
 ## v0.1.16 — use-reserve works ahead of time
 - **`switcch use-reserve` before the chat is held now counts.** Sent before a chat's first message (or before switcch had applied the hold), it used to say "This chat isn't being held — … is under its limit" and do nothing, and the next message was held anyway. Now it always gives the chat the reserve until the account resets, held or not, and says so. If usage can't be read at that moment, the reserve lasts until the reset switcch reads next.
 

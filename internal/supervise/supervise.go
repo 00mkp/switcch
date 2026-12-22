@@ -388,9 +388,12 @@ type chat struct {
 
 	// Wait-for-reset (per Claude process): resume on waitFor at waitUntil
 	// unless the user sends a message after waitSince.
-	waitUntil time.Time
-	waitSince time.Time
-	waitFor   account.Account
+	waitUntil     time.Time
+	waitSince     time.Time
+	waitFor       account.Account
+	waitLeft      float64   // waitFor's usage when the wait began (an early reset shows as a drop)
+	waitFrom      time.Time // when it began (clock())
+	lastWaitCheck time.Time
 
 	hasConversation bool // a turn has finished (or the chat was resumed): there is something to move
 
@@ -488,7 +491,21 @@ func (c *chat) startWait() {
 	}
 	// A short grace absorbs clock skew between this Mac and the server.
 	c.waitFor, c.waitUntil, c.waitSince = a, at.Add(resetGrace), time.Now()
+	c.waitLeft, c.waitFrom = 100, clock() // unreadable: it's out, so full
+	if u, err := usageOf(a); err == nil {
+		c.waitLeft = peakNow(u, clock()) // usage can't fall within a window: a drop is a reset
+	}
 	notify("switcch", fmt.Sprintf("All accounts for this chat are at their limit — continuing on %s at %s.", name(a), resetLabel(at, time.Now())))
+}
+
+// waitResetEarly (once per usage poll): the account being waited for was reset
+// before its scheduled time.
+func (c *chat) waitResetEarly(now time.Time) bool {
+	if time.Since(c.lastWaitCheck) < usagePollInterval {
+		return false
+	}
+	c.lastWaitCheck = time.Now()
+	return !c.failed[c.waitFor.Slot] && c.earlyReset(c.waitFor, c.waitLeft, c.waitFrom, c.waitUntil.Add(-resetGrace), now)
 }
 
 func (c *chat) skipWait(a account.Account) bool  { return c.failed[a.Slot] }
@@ -890,7 +907,7 @@ func (c *chat) tick() *move {
 	if !c.waitUntil.IsZero() {
 		if fi, err := os.Stat(filepath.Join(c.sigDir, hooks.BusyFile)); err == nil && fi.ModTime().After(c.waitSince) {
 			c.waitUntil = time.Time{}
-		} else if !now.Before(c.waitUntil) {
+		} else if !now.Before(c.waitUntil) || c.waitResetEarly(now) {
 			to := c.waitFor
 			c.waitUntil = time.Time{}
 			_ = os.Remove(limitedMarker(c.mroot, to))
