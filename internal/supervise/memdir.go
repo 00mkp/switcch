@@ -3,7 +3,6 @@ package supervise
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,75 +17,70 @@ import (
 // (autoMemoryDirectory) — the same folder, without the link — lets it write
 // its memory as usual (realMemoryDir).
 
-// gitCommonDir is git's common dir for dir ("" outside a repository) — a seam.
-var gitCommonDir = func(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// gitTopLevel is the top folder of dir's work tree ("" outside one) — a seam.
-var gitTopLevel = func(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
 // memoryRoot is the folder Claude names a chat's memory after: the
-// repository (its main work tree, so worktrees and subfolders share one
-// memory), else the chat's own folder.
+// repository (so its subfolders and worktrees share one memory), else the
+// chat's own folder. Found from the files themselves — the nearest .git up
+// from the chat — not from git, whose answer a repository's own config
+// (core.worktree) or a .git pointer file can steer at another project.
 func memoryRoot(cwd string) string {
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	top := gitTopLevel(cwd)
-	if top == "" {
-		return cwd
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		fi, err := os.Lstat(filepath.Join(dir, ".git"))
+		switch {
+		case err == nil && fi.IsDir():
+			return dir // a repository
+		case err == nil && fi.Mode().IsRegular():
+			if main := linkedWorktree(dir); main != "" {
+				return main // a worktree: its repository's memory
+			}
+			return dir // another kind of pointer (a submodule, …): this folder
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return cwd // not in a repository
+		}
 	}
-	common := gitCommonDir(cwd)
-	if filepath.Base(common) == ".git" && (filepath.Dir(common) == top || linkedWorktree(top, common)) {
-		return filepath.Dir(common)
-	}
-	return top
 }
 
-// linkedWorktree: top is a worktree of the repository at common, by links that
-// agree both ways — top/.git names a folder under common/worktrees/ whose
-// gitdir names top/.git back. A .git file is only a pointer: one that names
-// another repository on its own mustn't steer the chat into that
-// repository's memory.
-func linkedWorktree(top, common string) bool {
-	b, err := os.ReadFile(filepath.Join(top, ".git"))
+// linkedWorktree is the main work tree of the repository top is a worktree
+// of, by links that agree both ways — top/.git names <repo>/.git/worktrees/<n>,
+// whose gitdir names top/.git back — or "". A .git file is only a pointer:
+// one that names another repository on its own mustn't steer the chat into
+// that repository's memory.
+func linkedWorktree(top string) string {
+	self := filepath.Join(top, ".git")
+	b, err := os.ReadFile(self)
 	if err != nil {
-		return false
+		return ""
 	}
 	wt, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
 	if !ok {
-		return false
+		return ""
 	}
 	if !filepath.IsAbs(wt) {
 		wt = filepath.Join(top, wt)
 	}
-	wt, err1 := filepath.EvalSymlinks(wt)
-	worktrees, err2 := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
-	if err1 != nil || err2 != nil || filepath.Dir(wt) != worktrees {
-		return false
+	wt, err = filepath.EvalSymlinks(wt)
+	if err != nil || filepath.Base(filepath.Dir(wt)) != "worktrees" {
+		return ""
+	}
+	common := filepath.Dir(filepath.Dir(wt))
+	if fi, err := os.Lstat(common); err != nil || !fi.IsDir() || filepath.Base(common) != ".git" {
+		return ""
 	}
 	back, err := os.ReadFile(filepath.Join(wt, "gitdir"))
 	if err != nil {
-		return false
+		return ""
 	}
 	p := strings.TrimSpace(string(back))
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(wt, p)
 	}
-	p, err = filepath.EvalSymlinks(p)
-	self, err3 := filepath.EvalSymlinks(filepath.Join(top, ".git"))
-	return err == nil && err3 == nil && p == self
+	if p, err = filepath.EvalSymlinks(p); err != nil || p != self {
+		return ""
+	}
+	return filepath.Dir(common)
 }
 
 var notAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)

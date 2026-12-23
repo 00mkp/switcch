@@ -10,13 +10,7 @@ import (
 	"testing"
 )
 
-// noGit: the folder isn't in a repository.
-func noGit(t *testing.T) {
-	o1, o2 := gitCommonDir, gitTopLevel
-	t.Cleanup(func() { gitCommonDir, gitTopLevel = o1, o2 })
-	gitCommonDir = func(string) string { return "" }
-	gitTopLevel = func(string) string { return "" }
-}
+func noGit(*testing.T) {} // memoryRoot reads the files: a temp folder is in no repository
 
 // profileWithLink: a profile whose projects/ links to a shared folder.
 func profileWithLink(t *testing.T) (profile, shared string) {
@@ -62,18 +56,17 @@ func TestProjectKeyMatchesClaude(t *testing.T) {
 }
 
 func TestMemoryRootIsTheRepository(t *testing.T) {
-	o1, o2 := gitCommonDir, gitTopLevel
-	t.Cleanup(func() { gitCommonDir, gitTopLevel = o1, o2 })
-	gitCommonDir = func(string) string { return "/repo/.git" } // a subfolder of /repo
-	gitTopLevel = func(string) string { return "/repo" }
-	if got := memoryRoot("/repo/sub"); got != "/repo" {
-		t.Fatalf("the repository names the memory: %s", got)
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	repo := filepath.Join(base, "repo")
+	_ = os.MkdirAll(filepath.Join(repo, ".git"), 0o700)
+	_ = os.MkdirAll(filepath.Join(repo, "a", "b"), 0o700)
+	if got := memoryRoot(filepath.Join(repo, "a", "b")); got != repo {
+		t.Fatalf("a subfolder: the repository's memory, got %s", got)
 	}
-	noGit(t)
-	d := t.TempDir()
-	real, _ := filepath.EvalSymlinks(d)
-	if got := memoryRoot(d); got != real {
-		t.Fatalf("outside a repository: the folder itself, %s", got)
+	plain := filepath.Join(base, "plain")
+	_ = os.MkdirAll(plain, 0o700)
+	if got := memoryRoot(plain); got != plain {
+		t.Fatalf("outside a repository: the folder itself, got %s", got)
 	}
 }
 
@@ -192,5 +185,29 @@ func TestWorktreeLinkMustAgreeBothWays(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(fake, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n"), 0o600)
 	if got := memoryRoot(fake); got == repo {
 		t.Fatal("a one-way pointer must not get the repository's memory")
+	}
+}
+
+// A repository whose own config points git's work tree (core.worktree) at
+// another project doesn't get that project's memory.
+func TestCoreWorktreeDoesNotSteerMemory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	victim, evil := filepath.Join(base, "victim"), filepath.Join(base, "evil")
+	for _, d := range []string{victim, evil} {
+		_ = os.MkdirAll(d, 0o700)
+		cmd := exec.Command("git", "init", "-q")
+		cmd.Dir = d
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+	}
+	cmd := exec.Command("git", "config", "core.worktree", victim)
+	cmd.Dir = evil
+	_ = cmd.Run()
+	if got := memoryRoot(evil); got != evil {
+		t.Fatalf("core.worktree must not pick another project's memory: got %s", got)
 	}
 }
