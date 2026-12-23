@@ -465,3 +465,32 @@ func TestWaitForResetResumesOnAnEarlyReset(t *testing.T) {
 		t.Fatalf("work reset early: the waiting chat resumes on it, got %s", accounts(l))
 	}
 }
+
+func TestStateLine(t *testing.T) {
+	ts := clock().Add(48 * time.Hour)
+	base := func() *chat {
+		c := &chat{o: Options{Config: proactive(), Pool: []account.Account{work, personal}}, active: personal, mroot: t.TempDir()}
+		c.o.Config.ReturnHome = "auto"
+		return c
+	}
+	cases := map[string]struct {
+		set  func(*chat)
+		want string
+	}{
+		"home":      {func(c *chat) { c.active = work }, ""},
+		"no record": {func(c *chat) {}, "no record of leaving"},
+		"by hand":   {func(c *chat) { c.away = &away{since: clock(), sticky: true} }, "moved by hand"},
+		"returning": {func(c *chat) { c.away = &away{since: clock()}; c.returning = true }, "going back to work"},
+		"pending":   {func(c *chat) { c.away = &away{since: clock(), window: "weekly", resetsAt: ts} }, "goes back at work's weekly reset"},
+		"overdue":   {func(c *chat) { c.away = &away{since: clock(), window: "weekly", resetsAt: clock().Add(-time.Hour)} }, "was due"},
+		"held":      {func(c *chat) { c.active = work; c.holding = true }, "held at work's limit"},
+	}
+	for n, tc := range cases {
+		c := base()
+		tc.set(c)
+		got := c.stateLine(clock())
+		if (tc.want == "" && got != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", n, got, tc.want)
+		}
+	}
+}

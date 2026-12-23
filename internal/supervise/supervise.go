@@ -394,6 +394,7 @@ type chat struct {
 	waitLeft      float64   // waitFor's usage when the wait began (an early reset shows as a drop)
 	waitFrom      time.Time // when it began (clock())
 	lastWaitCheck time.Time
+	stateWritten  string // the state file as last written
 
 	hasConversation bool // a turn has finished (or the chat was resumed): there is something to move
 
@@ -742,6 +743,7 @@ func (c *chat) tick() *move {
 	}
 	// A chat away from home: arm it to go back once home's limit has reset.
 	c.checkReturn(now)
+	c.writeState(now)
 	// 1. An intercepted prompt (chat was armed and the user sent a message).
 	if s, ok := takeIntercept(c.sigDir); ok {
 		c.sid = cmp.Or(s.SessionID, c.sid)

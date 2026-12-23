@@ -46,6 +46,9 @@ const (
 	ChildPIDFile = "child.pid"
 	// LabelFile holds the chat's account label for the status line.
 	LabelFile = "label"
+	// StateFile holds a line on where the chat stands (away, going back,
+	// waiting, held) for "switcch list"; absent when it's simply on its home.
+	StateFile = "state"
 	// HoldFile: supervisor: the chat's account is at its own limit with nowhere
 	// to go; prompts are held (content = account name).
 	HoldFile = "hold"

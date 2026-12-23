@@ -119,7 +119,7 @@ func TestHandoffStateCoversChat(t *testing.T) {
 	rebuilt := map[string]bool{"o": true, "sigDir": true, "mroot": true, "claude": true, "spec": true, "specLoaded": true,
 		"lastReload": true, "lastHomeCheck": true, "lastHoldCheck": true, "lastPoll": true, "exeID": true, "lastUpgradeCheck": true, "skipExe": true,
 		"upgrade": true, "upgradeFails": true, "reports": true, "lastReportCheck": true,
-		"lastCutCheck": true, "hot": true, "lastBgCheck": true, "lastWaitCheck": true}
+		"lastCutCheck": true, "hot": true, "lastBgCheck": true, "lastWaitCheck": true, "stateWritten": true}
 	ts := time.Unix(1_800_000_000, 0)
 	pool := []account.Account{work, personal}
 	c := &chat{o: Options{Pool: pool, Config: config.Defaults()}, active: personal, sid: "s", pid: 42,

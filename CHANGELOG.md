@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.18 — switcch list shows where each chat stands
+- **A `↳` line under a chat that isn't simply on its home account:** away since when, and whether it goes back on its own — at the reset it's waiting for, once a fresh reading shows room, or not at all (moved by hand; no record of leaving; returnHome off) — plus going back now, waiting for a reset, or held at a limit. A chat that should have gone home but hasn't is visible, with the reason.
+
 ## v0.1.17 — early resets bring chats back
 - **A limit reset before its scheduled time is noticed.** A mid-week reset (like a gifted limit reset) zeroes an account's usage but keeps its reset time, so chats that had left it stayed away — and chats waiting for it kept waiting — until the old scheduled reset. Now a fresh reading taken after a chat left, 20+ points under the usage when it left and under the account's line, counts as a reset: chats return home (or resume from a wait) right away. A hard limit or model cap on that account within the last 30 minutes still blocks it, so a lagging reading can't bounce a chat back onto a full account.
 

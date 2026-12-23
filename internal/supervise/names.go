@@ -37,3 +37,15 @@ func ChatName(a account.Account, supervisorPID int) (name string, auto bool) {
 	}
 	return "", false
 }
+
+// ChatState is the line a supervisor (supervisorPID) keeps on where its chat
+// stands — away from home and when it goes back, waiting, held — or "".
+func ChatState(supervisorPID int) string {
+	dirs, _ := filepath.Glob(filepath.Join(defaultRuntimeRoot(), fmt.Sprintf("sess-%d-*", supervisorPID)))
+	for _, d := range dirs {
+		if b, err := os.ReadFile(filepath.Join(d, hooks.StateFile)); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return ""
+}

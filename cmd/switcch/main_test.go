@@ -133,6 +133,8 @@ func TestRenderListResetsAndNoFiveHour(t *testing.T) {
 	}
 }
 
+func init() { chatStateOf = func(int) string { return "" } } // never the real runtime folder
+
 // switcch list names each chat: the name you set, one Claude made up (marked
 // "(auto)"), or "chat" + the start of its conversation id.
 func TestRenderListNamesChats(t *testing.T) {
@@ -736,5 +738,23 @@ func TestAdoptSurvivesUnresolvableLaunch(t *testing.T) {
 	}
 	if got.Adopt != st || len(got.Pool) != 1 || got.Pool[0].Slot != 2 || got.Exe != "/bin/switcch" || !slices.Equal(got.ClaudeArgs, []string{"--model", "opus"}) {
 		t.Fatalf("adopted from the handed-over state: %+v", got)
+	}
+}
+
+// switcch list shows where a chat stands under it (away, going back, …).
+func TestRenderListShowsChatState(t *testing.T) {
+	o := chatStateOf
+	t.Cleanup(func() { chatStateOf = o })
+	chatStateOf = func(pid int) string {
+		if pid == 1 {
+			return "away from work since Tue 3:12 PM, moved by hand: stays"
+		}
+		return ""
+	}
+	accts := []account.Account{{Slot: 1, Email: "a@x.com", Alias: "personal"}}
+	sessions := []session.Session{{Slot: 1, PID: 1, Cwd: "/w"}, {Slot: 1, PID: 2, Cwd: "/p"}}
+	out := renderList(accts, sessions, func(account.Account) (usage.Usage, error) { return usage.Usage{}, nil })
+	if !strings.Contains(out, "↳ away from work since Tue 3:12 PM, moved by hand: stays") || strings.Count(out, "↳") != 1 {
+		t.Fatalf("one state line, under its chat:\n%s", out)
 	}
 }

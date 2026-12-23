@@ -3,9 +3,11 @@
 package supervise
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/00mkp/switcch/internal/account"
@@ -237,4 +239,60 @@ func (c *chat) announceReturn(a *away) {
 		text = fmt.Sprintf("%s's %s limit reset — its chats are moving back to %s.", name(h), a.window, name(h))
 	}
 	notice.Post(c.mroot, notice.Event{Key: fmt.Sprintf("returned:%d", h.Slot), Window: a.resetsAt, Text: text, Thread: name(h)}, send)
+}
+
+// stateLine says where the chat stands, for "switcch list": away from its
+// home account (and whether and when it goes back), waiting for a reset,
+// held at a limit. "" when it's simply on its home account.
+func (c *chat) stateLine(now time.Time) string {
+	h := c.home()
+	var parts []string
+	if c.active.Slot != h.Slot {
+		a := c.away
+		switch {
+		case c.returning:
+			parts = append(parts, fmt.Sprintf("going back to %s (at its next message, or when idle)", name(h)))
+		case a == nil:
+			parts = append(parts, fmt.Sprintf(`away from %s with no record of leaving: won't go back on its own (send "switcch move %s")`, name(h), name(h)))
+		default:
+			s := fmt.Sprintf("away from %s since %s", name(h), a.since.Local().Format("Mon 3:04 PM"))
+			switch {
+			case a.sticky && !c.o.Config.ReturnAfterManualMove:
+				s += fmt.Sprintf(`, moved by hand: stays (send "switcch move %s" to go back)`, name(h))
+			case c.o.Config.ReturnHome != "auto":
+				s += ": stays (returnHome off)"
+			case c.failed[h.Slot]:
+				s += fmt.Sprintf(": stays (%s failed to start for this chat)", name(h))
+			case a.resetsAt.IsZero():
+				s += fmt.Sprintf(": goes back once %s has usage again", name(h))
+			case now.Before(a.resetsAt):
+				s += fmt.Sprintf(": goes back at %s's %s reset (%s) or an earlier one", name(h), cmp.Or(a.window, "limit"), a.resetsAt.Local().Format("Mon 3:04 PM"))
+			default:
+				s += fmt.Sprintf(": the %s reset it waited for was due %s — goes back once a fresh reading shows %s under %.0f%%", cmp.Or(a.window, "limit"), a.resetsAt.Local().Format("Mon 3:04 PM"), name(h), c.leaveLine(h))
+			}
+			parts = append(parts, s)
+		}
+	}
+	if !c.waitUntil.IsZero() {
+		parts = append(parts, fmt.Sprintf("waiting for %s's reset (%s)", name(c.waitFor), c.waitUntil.Local().Format("Mon 3:04 PM")))
+	}
+	if c.holding {
+		parts = append(parts, fmt.Sprintf(`held at %s's limit (send "switcch use-reserve" to go on)`, name(c.active)))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// writeState keeps the state file current (written only when it changes).
+func (c *chat) writeState(now time.Time) {
+	s := c.stateLine(now)
+	if s == c.stateWritten && c.stateWritten != "" {
+		return
+	}
+	p := filepath.Join(c.sigDir, hooks.StateFile)
+	if s == "" {
+		_ = os.Remove(p)
+	} else {
+		_ = os.WriteFile(p, []byte(s), 0o600)
+	}
+	c.stateWritten = s
 }

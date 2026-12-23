@@ -109,6 +109,9 @@ func statusJSON(accts []account.Account, sessions []session.Session, usageOf fun
 // chatNameOf is a running chat's name as Claude records it (test seam).
 var chatNameOf = supervise.ChatName
 
+// chatStateOf is where a chat stands (away, going back, waiting, held) — a seam.
+var chatStateOf = supervise.ChatState
+
 // chatLabel names a chat in switcch list: the name you set, one Claude made
 // up (marked "(auto)"), or "chat" + the start of its conversation id.
 func chatLabel(a account.Account, s session.Session) string {
@@ -201,6 +204,9 @@ func renderList(accts []account.Account, sessions []session.Session, usageOf fun
 		slices.SortFunc(rows, func(x, y row) int { return strings.Compare(strings.ToLower(x.label), strings.ToLower(y.label)) })
 		for _, r := range rows {
 			fmt.Fprintf(&b, "   ● %s%s  pid %-6d %s\n", r.label, strings.Repeat(" ", width-len([]rune(r.label))), r.s.PID, r.s.Cwd)
+			if st := chatStateOf(r.s.PID); st != "" {
+				fmt.Fprintf(&b, "     ↳ %s\n", st)
+			}
 		}
 	}
 	return b.String()
