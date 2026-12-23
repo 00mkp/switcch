@@ -40,6 +40,11 @@ type Config struct {
 	// stops a conversation reopened under another account). A safety net next
 	// to CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG. Default true.
 	StampOwner bool `json:"stampOwner"`
+	// RealMemoryDir: start Claude with its auto memory pointed at the real
+	// folder behind the profile's projects link, so saving a memory doesn't
+	// stop the chat at "… via a symlink" (Claude asks before writing through a
+	// link). Default true; a chat's own autoMemoryDirectory always wins.
+	RealMemoryDir bool `json:"realMemoryDir"`
 	// KeepBackgroundWork: a chat with background commands running moves like
 	// any other — the commands keep running across the restart, and switcch
 	// tells the resumed Claude about them and when they finish. false: such a
@@ -86,6 +91,7 @@ func Defaults() Config {
 		TurnOverrun:        "0",
 		IdleMove:           2,
 		StampOwner:         true,
+		RealMemoryDir:      true,
 		KeepBackgroundWork: true,
 	}
 }
@@ -239,6 +245,12 @@ func Validate(c *Config, key, value string) error {
 			return fmt.Errorf("keepBackgroundWork must be true or false, got %q", value)
 		}
 		c.KeepBackgroundWork = b
+	case "realMemoryDir":
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("realMemoryDir must be true or false, got %q", value)
+		}
+		c.RealMemoryDir = b
 	case "stampOwner":
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -257,7 +269,7 @@ func Validate(c *Config, key, value string) error {
 		}
 		c.TurnOverrun = value
 	default:
-		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, stampOwner, keepBackgroundWork, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
+		return fmt.Errorf("unknown setting %q (trigger, threshold, mode, prepare, turnOverrun, idleMove, stampOwner, realMemoryDir, keepBackgroundWork, notice, eventCommand, waitForReset, modelFallback, modelNotice, resumeMessage, notify, returnHome, returnAfterManualMove)", key)
 	}
 	return nil
 }

@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.20 — saving a memory no longer stops the chat
+- **No more "… (outside working directory) via a symlink" prompt when Claude saves a memory.** A switcch profile's `projects` folder is a link to the shared `~/.claude/projects` (that's how a conversation resumes on another account), and Claude Code asks before writing through a link that leads outside its folders — so every memory write stopped an unattended chat. switcch now starts Claude with `autoMemoryDirectory` set to the same folder without the link (the repository's top folder names it, as Claude does), merged into the chat's own `--settings` — Claude keeps only the last `--settings`, so adding a second one would drop yours. A chat or settings file that already sets `autoMemoryDirectory` is left alone; `realMemoryDir false` turns it off. Running chats pick it up at their next restart (a move).
+
 ## v0.1.19 — chats with background commands aren't stuck
 - **Claude's `shell` status (turn over, background commands still running) no longer counts as a running turn.** A chat that kept monitors or other background commands going sat in `shell` for hours: switcch treated that as busy, so it never handed the chat to a newly installed switcch (stuck on an old version) and never made idle-time moves — e.g. the return home after a reset. Now `shell` is quiet: hot upgrades happen, and moves go ahead (the background commands keep running across them, as since v0.1.15). With `keepBackgroundWork false` such a chat still waits.
 

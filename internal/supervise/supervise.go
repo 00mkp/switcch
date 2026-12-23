@@ -1109,7 +1109,11 @@ func Run(ctx context.Context, o Options) error {
 				// it runs on (safety net for Claude's account check; see owner.go).
 				_ = stampOwner(resumeID(args), c.active)
 			}
-			cmd := command(claude, args...)
+			launch := args
+			if c.o.Config.RealMemoryDir {
+				launch = memoryDirArgs(args, profile.Dir(c.active), c.cwd) // memory writes not stopped by the projects link
+			}
+			cmd := command(claude, launch...)
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 			cmd.Env = childEnv(env, sigDir)
 			if err := cmd.Start(); err != nil {

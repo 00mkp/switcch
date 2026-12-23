@@ -444,7 +444,7 @@ In a chat, as your message (not with !):
   switcch config show | set <key> <value>
                               trigger (proactive|reactive), threshold (1-100),
                               prepare (points), turnOverrun (points|off),
-                              idleMove (minutes), stampOwner (true|false),
+                              idleMove (minutes), stampOwner (true|false), realMemoryDir (true|false),
                               keepBackgroundWork (true|false),
                               mode (auto|advisory),
                               waitForReset (true|false), modelFallback (a,b | ""),
@@ -508,8 +508,8 @@ func configText(c config.Config) string {
 	if mf == "" {
 		mf = "(off)"
 	}
-	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nprepare            %g points\nturnOverrun        %s\nidleMove           %d min\nstampOwner         %t\nkeepBackgroundWork %t\nmode               %s\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
-		c.Trigger, c.Threshold, c.Prepare, c.TurnOverrun, c.IdleMove, c.StampOwner, c.KeepBackgroundWork, c.Mode, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
+	return fmt.Sprintf("trigger            %s\nthreshold          %g%%\nprepare            %g points\nturnOverrun        %s\nidleMove           %d min\nstampOwner         %t\nrealMemoryDir      %t\nkeepBackgroundWork %t\nmode               %s\nwaitForReset       %t\nnotify             %s\nreturnHome         %s\nreturnAfterManualMove %t\nmodelFallback      %s\neventCommand       %s\nnotice             %s\nmodelNotice        %s\nresumeMessage      %s\n",
+		c.Trigger, c.Threshold, c.Prepare, c.TurnOverrun, c.IdleMove, c.StampOwner, c.RealMemoryDir, c.KeepBackgroundWork, c.Mode, c.WaitForReset, c.Notify, c.ReturnHome, c.ReturnAfterManualMove, mf, ev, c.Notice, c.ModelNotice, c.ResumeMessage)
 }
 
 // hookPaths returns the user's real ~/.claude/settings.json and the absolute
