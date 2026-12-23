@@ -1111,7 +1111,7 @@ func Run(ctx context.Context, o Options) error {
 			}
 			launch := args
 			if c.o.Config.RealMemoryDir {
-				launch = memoryDirArgs(args, profile.Dir(c.active), c.cwd) // memory writes not stopped by the projects link
+				launch = memoryDirArgs(args, profile.Dir(c.active), c.cwd, sigDir) // memory writes not stopped by the projects link
 			}
 			cmd := command(claude, launch...)
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

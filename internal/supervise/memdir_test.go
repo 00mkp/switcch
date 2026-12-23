@@ -3,6 +3,7 @@ package supervise
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,10 +64,10 @@ func TestProjectKeyMatchesClaude(t *testing.T) {
 func TestMemoryRootIsTheRepository(t *testing.T) {
 	o1, o2 := gitCommonDir, gitTopLevel
 	t.Cleanup(func() { gitCommonDir, gitTopLevel = o1, o2 })
-	gitCommonDir = func(string) string { return "/repo/.git" } // a worktree or subfolder of /repo
-	gitTopLevel = func(string) string { return "/repo-worktree" }
-	if got := memoryRoot("/repo-worktree/sub"); got != "/repo" {
-		t.Fatalf("the main work tree names the memory: %s", got)
+	gitCommonDir = func(string) string { return "/repo/.git" } // a subfolder of /repo
+	gitTopLevel = func(string) string { return "/repo" }
+	if got := memoryRoot("/repo/sub"); got != "/repo" {
+		t.Fatalf("the repository names the memory: %s", got)
 	}
 	noGit(t)
 	d := t.TempDir()
@@ -94,7 +95,7 @@ func TestRealMemoryDirResolvesTheLink(t *testing.T) {
 
 func TestWithMemoryDirMergesIntoTheChatsSettings(t *testing.T) {
 	// The chat's own --settings (Claude uses only the last one): merged.
-	got := withMemoryDir([]string{"--settings", `{"outputStyle":"Teammate"}`, "--resume", "s1"}, "/m")
+	got := withMemoryDir([]string{"--settings", `{"outputStyle":"Teammate"}`, "--resume", "s1"}, "/m", "")
 	m := settingsOf(t, got)
 	if m["outputStyle"] != "Teammate" || m["autoMemoryDirectory"] != "/m" || strings.Count(strings.Join(got, " "), "--settings") != 1 {
 		t.Fatalf("merged into the one --settings: %q", got)
@@ -103,36 +104,48 @@ func TestWithMemoryDirMergesIntoTheChatsSettings(t *testing.T) {
 		t.Fatalf("other arguments untouched: %q", got)
 	}
 	// No --settings: one is added.
-	if m := settingsOf(t, withMemoryDir([]string{"--resume", "s1"}, "/m")); m["autoMemoryDirectory"] != "/m" {
+	if m := settingsOf(t, withMemoryDir([]string{"--resume", "s1"}, "/m", "")); m["autoMemoryDirectory"] != "/m" {
 		t.Fatal("added")
 	}
 	// --settings=…
-	if got := withMemoryDir([]string{`--settings={"a":1}`}, "/m"); len(got) != 1 || !strings.Contains(got[0], `"autoMemoryDirectory":"/m"`) || !strings.Contains(got[0], `"a":1`) {
+	if got := withMemoryDir([]string{`--settings={"a":1}`}, "/m", ""); len(got) != 1 || !strings.Contains(got[0], `"autoMemoryDirectory":"/m"`) || !strings.Contains(got[0], `"a":1`) {
 		t.Fatalf("--settings= form: %q", got)
 	}
-	// A settings file: merged as inline JSON.
+	// A settings file (it may hold secrets): merged into a private copy, and
+	// only its path goes on the command line.
 	f := filepath.Join(t.TempDir(), "s.json")
-	_ = os.WriteFile(f, []byte(`{"outputStyle":"X"}`), 0o600)
-	if m := settingsOf(t, withMemoryDir([]string{"--settings", f}, "/m")); m["outputStyle"] != "X" || m["autoMemoryDirectory"] != "/m" {
-		t.Fatalf("file merged: %v", m)
+	_ = os.WriteFile(f, []byte(`{"outputStyle":"X","env":{"TOKEN":"secret"}}`), 0o600)
+	priv := t.TempDir()
+	got = withMemoryDir([]string{"--settings", f}, "/m", priv)
+	if strings.Contains(strings.Join(got, " "), "secret") || got[1] != filepath.Join(priv, "settings.json") {
+		t.Fatalf("a file's contents never go on the command line: %q", got)
+	}
+	b, _ := os.ReadFile(got[1])
+	fi, _ := os.Stat(got[1])
+	var fm map[string]any
+	if json.Unmarshal(b, &fm) != nil || fm["outputStyle"] != "X" || fm["autoMemoryDirectory"] != "/m" || fm["env"] == nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("merged private copy (0600): %s %v", b, fi.Mode())
+	}
+	if got := withMemoryDir([]string{"--settings", f}, "/m", ""); !slices.Equal(got, []string{"--settings", f}) {
+		t.Fatalf("no private folder: the file is left as is, got %q", got)
 	}
 }
 
 func TestWithMemoryDirLeavesTheChatsOwnChoice(t *testing.T) {
 	in := []string{"--settings", `{"autoMemoryDirectory":"/mine"}`}
-	if got := withMemoryDir(in, "/m"); !slices.Equal(got, in) {
+	if got := withMemoryDir(in, "/m", ""); !slices.Equal(got, in) {
 		t.Fatalf("the chat's own memory folder stays: %q", got)
 	}
 	bad := []string{"--settings", "{not json"}
-	if got := withMemoryDir(bad, "/m"); !slices.Equal(got, bad) {
+	if got := withMemoryDir(bad, "/m", ""); !slices.Equal(got, bad) {
 		t.Fatalf("unreadable settings: untouched: %q", got)
 	}
-	if got := withMemoryDir([]string{"--resume", "s"}, ""); !slices.Equal(got, []string{"--resume", "s"}) {
+	if got := withMemoryDir([]string{"--resume", "s"}, "", ""); !slices.Equal(got, []string{"--resume", "s"}) {
 		t.Fatal("no folder: untouched")
 	}
 	// Past "--" it's the prompt, not options.
 	p := []string{"--resume", "s", "--", "--settings", "x"}
-	got := withMemoryDir(p, "/m")
+	got := withMemoryDir(p, "/m", "")
 	if got[0] != "--settings" || !slices.Equal(got[2:], p) {
 		t.Fatalf("a prompt that looks like an option is left alone: %q", got)
 	}
@@ -142,11 +155,42 @@ func TestMemoryDirArgsRespectsASettingsFile(t *testing.T) {
 	noGit(t)
 	profile, _ := profileWithLink(t)
 	cwd := t.TempDir()
-	if got := memoryDirArgs(nil, profile, cwd); len(got) != 2 {
+	if got := memoryDirArgs(nil, profile, cwd, ""); len(got) != 2 {
 		t.Fatalf("set: %q", got)
 	}
 	_ = os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"autoMemoryDirectory":"~/mem"}`), 0o600)
-	if got := memoryDirArgs(nil, profile, cwd); len(got) != 0 {
+	if got := memoryDirArgs(nil, profile, cwd, ""); len(got) != 0 {
 		t.Fatalf("the user's settings say where memory goes: left alone, got %q", got)
+	}
+}
+
+// A real worktree shares its repository's memory; a .git file that merely
+// points at another repository doesn't get that repository's memory.
+func TestWorktreeLinkMustAgreeBothWays(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, wt, fake := filepath.Join(base, "repo"), filepath.Join(base, "wt"), filepath.Join(base, "fake")
+	run := func(dir string, a ...string) {
+		cmd := exec.Command("git", a...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", a, err, out)
+		}
+	}
+	_ = os.MkdirAll(repo, 0o700)
+	run(repo, "init", "-q")
+	run(repo, "commit", "-q", "--allow-empty", "-m", "x")
+	run(repo, "worktree", "add", "-q", wt)
+	if got := memoryRoot(filepath.Join(wt)); got != repo {
+		t.Fatalf("a real worktree: the repository's memory, got %s", got)
+	}
+	// A folder whose .git just points at the repository's worktree entry.
+	_ = os.MkdirAll(fake, 0o700)
+	_ = os.WriteFile(filepath.Join(fake, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n"), 0o600)
+	if got := memoryRoot(fake); got == repo {
+		t.Fatal("a one-way pointer must not get the repository's memory")
 	}
 }

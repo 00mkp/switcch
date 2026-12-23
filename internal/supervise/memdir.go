@@ -43,13 +43,50 @@ func memoryRoot(cwd string) string {
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	if common := gitCommonDir(cwd); filepath.Base(common) == ".git" {
+	top := gitTopLevel(cwd)
+	if top == "" {
+		return cwd
+	}
+	common := gitCommonDir(cwd)
+	if filepath.Base(common) == ".git" && (filepath.Dir(common) == top || linkedWorktree(top, common)) {
 		return filepath.Dir(common)
 	}
-	if top := gitTopLevel(cwd); top != "" {
-		return top
+	return top
+}
+
+// linkedWorktree: top is a worktree of the repository at common, by links that
+// agree both ways — top/.git names a folder under common/worktrees/ whose
+// gitdir names top/.git back. A .git file is only a pointer: one that names
+// another repository on its own mustn't steer the chat into that
+// repository's memory.
+func linkedWorktree(top, common string) bool {
+	b, err := os.ReadFile(filepath.Join(top, ".git"))
+	if err != nil {
+		return false
 	}
-	return cwd
+	wt, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if !ok {
+		return false
+	}
+	if !filepath.IsAbs(wt) {
+		wt = filepath.Join(top, wt)
+	}
+	wt, err1 := filepath.EvalSymlinks(wt)
+	worktrees, err2 := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
+	if err1 != nil || err2 != nil || filepath.Dir(wt) != worktrees {
+		return false
+	}
+	back, err := os.ReadFile(filepath.Join(wt, "gitdir"))
+	if err != nil {
+		return false
+	}
+	p := strings.TrimSpace(string(back))
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(wt, p)
+	}
+	p, err = filepath.EvalSymlinks(p)
+	self, err3 := filepath.EvalSymlinks(filepath.Join(top, ".git"))
+	return err == nil && err3 == nil && p == self
 }
 
 var notAlnum = regexp.MustCompile(`[^A-Za-z0-9]`)
@@ -97,9 +134,11 @@ func setsMemoryDir(path string) bool {
 
 // withMemoryDir adds autoMemoryDirectory=dir to Claude's arguments — merged
 // into the chat's own --settings (Claude uses only the last one), or as a new
-// --settings. Left alone when dir is "", when the chat's settings already say
-// where memory goes, or when its --settings can't be read.
-func withMemoryDir(args []string, dir string) []string {
+// --settings. A settings file is merged into a private copy in privDir (an
+// owner-only folder), never onto the command line, where any process could
+// read what it holds. Left alone when dir is "", when the chat's settings
+// already say where memory goes, or when its --settings can't be read.
+func withMemoryDir(args []string, dir, privDir string) []string {
 	if dir == "" {
 		return args
 	}
@@ -116,9 +155,14 @@ func withMemoryDir(args []string, dir string) []string {
 		}
 	}
 	m := map[string]any{}
+	fromFile := false
 	if at >= 0 {
 		raw := []byte(val)
 		if !strings.HasPrefix(strings.TrimSpace(val), "{") { // a file
+			fromFile = true
+			if privDir == "" {
+				return args
+			}
 			b, err := os.ReadFile(val)
 			if err != nil {
 				return args
@@ -137,14 +181,24 @@ func withMemoryDir(args []string, dir string) []string {
 	if err != nil {
 		return args
 	}
+	value := string(b)
+	if fromFile {
+		p := filepath.Join(privDir, "settings.json")
+		tmp := p + ".tmp"
+		if os.WriteFile(tmp, b, 0o600) != nil || os.Chmod(tmp, 0o600) != nil || os.Rename(tmp, p) != nil {
+			_ = os.Remove(tmp)
+			return args
+		}
+		value = p
+	}
 	out := slicesClone(args)
 	switch {
 	case at < 0:
-		return append([]string{"--settings", string(b)}, out...)
+		return append([]string{"--settings", value}, out...)
 	case out[at] == "--settings":
-		out[at+1] = string(b)
+		out[at+1] = value
 	default:
-		out[at] = "--settings=" + string(b)
+		out[at] = "--settings=" + value
 	}
 	return out
 }
@@ -154,7 +208,7 @@ func slicesClone(s []string) []string { return append([]string(nil), s...) }
 // memoryDirArgs: Claude's arguments for a start on profileDir in cwd, with its
 // memory pointed at the real folder — unless a settings file already sets it
 // (the user's, or the project's).
-func memoryDirArgs(args []string, profileDir, cwd string) []string {
+func memoryDirArgs(args []string, profileDir, cwd, privDir string) []string {
 	dir := realMemoryDir(profileDir, cwd)
 	if dir == "" {
 		return args // no link to get around
@@ -169,5 +223,5 @@ func memoryDirArgs(args []string, profileDir, cwd string) []string {
 			return args
 		}
 	}
-	return withMemoryDir(args, dir)
+	return withMemoryDir(args, dir, privDir)
 }
