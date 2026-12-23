@@ -605,17 +605,21 @@ var claudeState = func(a account.Account, pid int) (status, sid string, ok bool)
 // Claude, so a waiting chat can upgrade too (and isn't stuck on old code).
 func (c *chat) quietForHandoff(busy bool) bool {
 	if st, _, ok := claudeState(c.active, c.pid); ok {
-		return st == "idle" || st == "waiting"
+		return st == "idle" || st == "waiting" || st == "shell"
 	}
 	return !busy
 }
+
+// noTurn: Claude's statuses with no turn running — "shell" is a finished turn
+// whose background commands still run (they survive a move).
+func noTurn(st string) bool { return st == "idle" || st == "shell" }
 
 // running: a turn is in progress — by Claude's own account when known, else
 // by switcch's busy marker.
 func (c *chat) running(busy bool) bool {
 	if st, sid, ok := claudeState(c.active, c.pid); ok {
 		c.sid = cmp.Or(sid, c.sid)
-		return st != "idle"
+		return !noTurn(st)
 	}
 	return busy
 }

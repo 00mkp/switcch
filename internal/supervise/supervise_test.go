@@ -1285,3 +1285,23 @@ func TestNextIgnoresAWindowThatHasReset(t *testing.T) {
 		t.Fatalf("personal's 5-hour window has reset: it has room, got %+v", got)
 	}
 }
+
+// Claude's "shell" status: its turn is over, background commands still run.
+// That's quiet (a hot upgrade never touches Claude) and not a running turn.
+func TestShellStatusIsNotATurn(t *testing.T) {
+	t.Cleanup(func() { scriptedState = nil })
+	o := claudeState
+	t.Cleanup(func() { claudeState = o })
+	claudeState = func(account.Account, int) (string, string, bool) { return "shell", "sid-9", true }
+	c := &chat{active: personal}
+	if c.running(true) {
+		t.Fatal("shell: no turn running")
+	}
+	if !c.quietForHandoff(true) {
+		t.Fatal("shell: quiet enough to hand over")
+	}
+	claudeState = func(account.Account, int) (string, string, bool) { return "busy", "sid-9", true }
+	if !c.running(false) || c.quietForHandoff(false) {
+		t.Fatal("busy: a turn")
+	}
+}

@@ -2,6 +2,9 @@
 
 What each release added, newest first. Full notes on the [releases page](https://github.com/00mkp/switcch/releases).
 
+## v0.1.19 — chats with background commands aren't stuck
+- **Claude's `shell` status (turn over, background commands still running) no longer counts as a running turn.** A chat that kept monitors or other background commands going sat in `shell` for hours: switcch treated that as busy, so it never handed the chat to a newly installed switcch (stuck on an old version) and never made idle-time moves — e.g. the return home after a reset. Now `shell` is quiet: hot upgrades happen, and moves go ahead (the background commands keep running across them, as since v0.1.15). With `keepBackgroundWork false` such a chat still waits.
+
 ## v0.1.18 — switcch list shows where each chat stands
 - **A `↳` line under a chat that isn't simply on its home account:** away since when, and whether it goes back on its own — at the reset it's waiting for, once a fresh reading shows room, or not at all (moved by hand; no record of leaving; returnHome off) — plus going back now, waiting for a reset, or held at a limit. A chat that should have gone home but hasn't is visible, with the reason.
 
